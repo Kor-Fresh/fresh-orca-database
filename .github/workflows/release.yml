@@ -1,0 +1,71 @@
+name: Database 패키지 검증
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 검토한 배포 태그의 전체 커밋 SHA
+        required: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.4'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 합성 테스트 (Orca SDK 및 실서버 조건부 검사 제외)
+        run: npm test
+      - name: 격리 패널 검사 (헤드리스 Chrome)
+        run: npm run test:panel
+      - run: npm run build:release
+      - name: 배포 태그와 빌드 내용 대조
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED: ${{ inputs.commit }}
+        run: |
+          $v = (Get-Content orca-plugin.json -Raw | ConvertFrom-Json).version
+          if ($v -notmatch '^\d+\.\d+\.\d+$' -or $env:EXPECTED -cnotmatch '^[0-9a-f]{40}$') { throw '버전 또는 커밋 오류' }
+          git fetch --no-tags origin "refs/tags/v$v"
+          if ($LASTEXITCODE -or (git rev-parse 'FETCH_HEAD^{commit}') -cne $env:EXPECTED) { throw '태그 불일치' }
+          $tree = git ls-tree -r --full-tree $env:EXPECTED
+          $root = "output/public/v$v/fresh-orca-database"
+          if (!$tree -or $tree.Count -ne @(Get-ChildItem $root -File -Recurse -Force).Count) { throw '파일 수 오류' }
+          foreach ($row in $tree) {
+            if ($row -cnotmatch '^100644 blob ([a-f0-9]{40})\t([\w@./-]+)$') { throw '배포 파일 형식 오류' }
+            if ((git hash-object --no-filters -- "$root/$($Matches[2])") -cne $Matches[1]) { throw '배포 내용 불일치' }
+          }
+  draft:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Kor-Fresh/fresh-orca-database'
+    runs-on: windows-2022
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: 기존 태그로만 검토용 초안 생성
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.commit }}
+        run: |
+          $v = (Get-Content app/orca-plugin.json -Raw | ConvertFrom-Json).version
+          git fetch --no-tags origin "refs/tags/v$v"
+          if ($LASTEXITCODE -or (git rev-parse 'FETCH_HEAD^{commit}') -cne $env:EXPECTED) { throw '태그 변경' }
+          $zip = "fresh-orca-database-$v.zip"
+          git archive --format=zip --prefix=fresh-orca-database/ -o $zip $env:EXPECTED
+          if ($LASTEXITCODE) { throw '압축 실패' }
+          "$((Get-FileHash $zip).Hash.ToLowerInvariant())  $zip" | Set-Content SHA256SUMS -Encoding ascii
+          gh release create "v$v" --verify-tag --draft --title "Database v$v" --notes "Runtime $env:EXPECTED" $zip SHA256SUMS

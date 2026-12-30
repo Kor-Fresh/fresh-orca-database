@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# 원본의 줄바꿈까지 해시로 대조한다.
+*.ts -text
+*.mjs -text

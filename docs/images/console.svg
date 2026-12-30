@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 436" width="960" height="436" role="img" aria-labelledby="title" font-family="Segoe UI, Malgun Gothic, Noto Sans CJK KR, sans-serif">
+<title id="title">SQL · units &lt; 10 · 2 rows</title>
+<rect x="0" y="0" width="960" height="436" rx="10" fill="#191a1c" stroke="none"/>
+<rect x="0" y="0" width="960" height="48" rx="0" fill="#191a1c" stroke="none"/>
+<rect x="0" y="0" width="212" height="48" rx="0" fill="#26282c" stroke="none"/>
+<rect x="0" y="45" width="212" height="3" rx="0" fill="#548af7" stroke="none"/>
+<path d="M16 14h24v19H16zM21 19l4 5-4 4m8 0h5" stroke="#8eb8fd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="49" y="31" fill="#d1d3d9" font-size="17" font-weight="600">콘솔 · Stock</text>
+<path d="M187 19l9 9m-9 0 9-9" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M20 62l14 9-14 9z" stroke="#83cc95" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M55 64h13v13h-13z" stroke="#e37d7d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<rect x="93" y="63" width="16" height="16" rx="3" fill="#26282c" stroke="#40434a"/>
+<text x="120" y="77" fill="#aeb4bf" font-size="15" font-weight="400">변경 허용</text>
+<text x="245" y="77" fill="#aeb4bf" font-size="15" font-weight="400">실행 기록</text>
+<text x="806" y="77" fill="#aeb4bf" font-size="17" font-weight="400">stock.sqlite</text>
+<rect x="0" y="92" width="960" height="310" rx="0" fill="#1e1f22" stroke="none"/>
+<rect x="0" y="91" width="960" height="1" rx="0" fill="#40434a" stroke="none"/>
+<rect x="59" y="92" width="1" height="137" rx="0" fill="#40434a" stroke="none"/>
+<rect x="60" y="162" width="900" height="29" rx="0" fill="#26282e" stroke="none"/>
+<text x="28" y="125" fill="#aeb4bf" font-size="18" font-weight="400" font-family="Consolas, monospace">1</text>
+<text x="28" y="154" fill="#aeb4bf" font-size="18" font-weight="400" font-family="Consolas, monospace">2</text>
+<text x="28" y="183" fill="#aeb4bf" font-size="18" font-weight="400" font-family="Consolas, monospace">3</text>
+<text x="28" y="212" fill="#aeb4bf" font-size="18" font-weight="400" font-family="Consolas, monospace">4</text>
+<text x="80" y="125" fill="#df9b78" font-size="19" font-weight="600" font-family="Consolas, monospace">SELECT</text>
+<text x="164" y="125" fill="#d1d3d9" font-size="19" font-weight="400" font-family="Consolas, monospace">sku, units</text>
+<text x="80" y="154" fill="#df9b78" font-size="19" font-weight="600" font-family="Consolas, monospace">FROM</text>
+<text x="140" y="154" fill="#d1d3d9" font-size="19" font-weight="400" font-family="Consolas, monospace">stock</text>
+<text x="80" y="183" fill="#df9b78" font-size="19" font-weight="600" font-family="Consolas, monospace">WHERE</text>
+<text x="152" y="183" fill="#d1d3d9" font-size="19" font-weight="400" font-family="Consolas, monospace">units &lt; 10</text>
+<text x="80" y="212" fill="#df9b78" font-size="19" font-weight="600" font-family="Consolas, monospace">ORDER BY</text>
+<text x="188" y="212" fill="#d1d3d9" font-size="19" font-weight="400" font-family="Consolas, monospace">units;</text>
+<rect x="0" y="229" width="960" height="46" rx="0" fill="#191a1c" stroke="none"/>
+<rect x="0" y="229" width="960" height="1" rx="0" fill="#40434a" stroke="none"/>
+<text x="18" y="259" fill="#d1d3d9" font-size="17" font-weight="600">결과</text>
+<rect x="80" y="237" width="205" height="30" rx="4" fill="#26282c" stroke="#40434a"/>
+<text x="93" y="258" fill="#aeb4bf" font-size="15" font-weight="400">결과 내 검색</text>
+<path d="M312 243v15m-6-6 6 6 6-6m-16 6v5h20v-5" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<rect x="0" y="275" width="960" height="37" rx="0" fill="#2e2f32" stroke="none"/>
+<rect x="0" y="275" width="57" height="111" rx="0" fill="#26282c" stroke="none"/>
+<text x="24" y="300" fill="#aeb4bf" font-size="17" font-weight="400">#</text>
+<text x="79" y="300" fill="#d1d3d9" font-size="17" font-weight="600">sku</text>
+<text x="289" y="300" fill="#d1d3d9" font-size="17" font-weight="600">units</text>
+<text x="25" y="337" fill="#aeb4bf" font-size="16" font-weight="400">1</text>
+<text x="218" y="337" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace">102</text>
+<text x="438" y="337" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace"> 4</text>
+<text x="25" y="374" fill="#aeb4bf" font-size="16" font-weight="400">2</text>
+<text x="218" y="374" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace">103</text>
+<text x="438" y="374" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace"> 8</text>
+<rect x="0" y="275" width="960" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="0" y="312" width="960" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="0" y="349" width="960" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="0" y="386" width="960" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="57" y="275" width="1" height="111" rx="0" fill="#40434a" stroke="none"/>
+<rect x="268" y="275" width="1" height="111" rx="0" fill="#40434a" stroke="none"/>
+<rect x="478" y="275" width="1" height="111" rx="0" fill="#40434a" stroke="none"/>
+<rect x="0" y="402" width="960" height="34" rx="0" fill="#26282c" stroke="none"/>
+<text x="15" y="425" fill="#aeb4bf" font-size="15" font-weight="400">2행</text>
+<text x="753" y="425" fill="#aeb4bf" font-size="15" font-weight="400">SQL · 500행 · 96KB · 10초</text>
+</svg>

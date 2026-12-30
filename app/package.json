@@ -1,0 +1,27 @@
+{
+  "name": "fresh-orca-database",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:release": "node scripts/build.mjs --release",
+    "test:panel": "node --test tests/panel.ui.test.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "node scripts/typecheck.mjs",
+    "check:drivers": "node --experimental-strip-types scripts/check-drivers.mjs",
+    "check:orca": "orca plugin types . && orca plugin validate . && orca plugin check ."
+  },
+  "dependencies": {
+    "mysql2": "3.15.3",
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.3",
+    "playwright-core": "1.58.2",
+    "typescript": "5.9.3"
+  }
+}

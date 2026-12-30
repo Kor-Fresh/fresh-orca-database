@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" width="960" height="350" role="img" aria-labelledby="title" font-family="Segoe UI, Malgun Gothic, Noto Sans CJK KR, sans-serif">
+<title id="title">Stock · main · stock · 3 rows</title>
+<rect x="0" y="0" width="960" height="350" rx="10" fill="#191a1c" stroke="none"/>
+<rect x="0" y="0" width="45" height="350" rx="0" fill="#26282c" stroke="none"/>
+<rect x="5" y="9" width="35" height="35" rx="6" fill="#2a4371" stroke="none"/>
+<path d="M13 19a9 4 0 1 0 18 0a9 4 0 1 0 -18 0v13a9 4 0 0 0 18 0v-13m-18 6a9 4 0 0 0 18 0" stroke="#8eb8fd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="59" y="32" fill="#d1d3d9" font-size="18" font-weight="600">데이터베이스</text>
+<rect x="45" y="47" width="231" height="1" rx="0" fill="#40434a" stroke="none"/>
+<path d="M63 64a9 4 0 1 0 18 0a9 4 0 1 0 -18 0v13a9 4 0 0 0 18 0v-13m-18 6a9 4 0 0 0 18 0" stroke="#8eb8fd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M116 68a10 10 0 1 0 0 7m0-13v7h-7M143 62l15 15m-15 0 15-15M181 61h23v19h-23zM186 66l4 4-4 4m7 0h5" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="231" y="77" fill="#aeb4bf" font-size="20" font-weight="400">⚙</text>
+<rect x="56" y="99" width="208" height="32" rx="4" fill="#26282c" stroke="#40434a"/>
+<text x="66" y="121" fill="#aeb4bf" font-size="15" font-weight="400">객체 검색</text>
+<rect x="56" y="139" width="208" height="32" rx="4" fill="#26282c" stroke="#40434a"/>
+<text x="66" y="161" fill="#d1d3d9" font-size="15" font-weight="400">전체 객체</text>
+<path d="M240 152l5 5 5-5" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M63 199l5 5 5-5" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M81 233l5 5 5-5" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M99 267l5 5 5-5" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M82 195a9 4 0 1 0 18 0a9 4 0 1 0 -18 0v13a9 4 0 0 0 18 0v-13m-18 6a9 4 0 0 0 18 0" stroke="#8eb8fd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="111" y="209" fill="#d1d3d9" font-size="17" font-weight="400">Stock</text>
+<path d="M105 227h12v6h-12zM111 233v6m-9 5v-5h18v5" stroke="#df9b78" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="131" y="243" fill="#d1d3d9" font-size="17" font-weight="400">main</text>
+<path d="M118 262h8l3 4h10v12h-21z" stroke="#df9b78" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="148" y="277" fill="#d1d3d9" font-size="17" font-weight="400">tables (1)</text>
+<rect x="56" y="287" width="207" height="34" rx="5" fill="#2a4371" stroke="none"/>
+<path d="M137 296h19v16h-19z m0 5h19m-12 0v11" stroke="#8eb8fd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="166" y="310" fill="#d1d3d9" font-size="17" font-weight="400">stock</text>
+<rect x="276" y="0" width="5" height="350" rx="0" fill="#26282c" stroke="none"/>
+<rect x="281" y="0" width="679" height="48" rx="0" fill="#191a1c" stroke="none"/>
+<rect x="281" y="0" width="212" height="48" rx="0" fill="#26282c" stroke="none"/>
+<rect x="281" y="45" width="212" height="3" rx="0" fill="#548af7" stroke="none"/>
+<path d="M295 15h19v16h-19z m0 5h19m-12 0v11" stroke="#8eb8fd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="330" y="31" fill="#d1d3d9" font-size="17" font-weight="600">stock · Stock</text>
+<path d="M468 19l9 9m-9 0 9-9" stroke="#aeb4bf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M301 62l14 9-14 9z" stroke="#83cc95" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<path d="M336 64h13v13h-13z" stroke="#e37d7d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="385" y="77" fill="#aeb4bf" font-size="16" font-weight="400">stock.sqlite</text>
+<text x="582" y="77" fill="#d1d3d9" font-size="16" font-weight="600">결과</text>
+<rect x="634" y="56" width="154" height="30" rx="4" fill="#26282c" stroke="#40434a"/>
+<text x="644" y="77" fill="#aeb4bf" font-size="15" font-weight="400">결과 내 검색</text>
+<text x="831" y="77" fill="#aeb4bf" font-size="15" font-weight="400">구조 및 정의</text>
+<rect x="281" y="92" width="679" height="224" rx="0" fill="#1e1f22" stroke="none"/>
+<rect x="281" y="91" width="679" height="1" rx="0" fill="#40434a" stroke="none"/>
+<text x="296" y="117" fill="#aeb4bf" font-size="16" font-weight="400" font-family="Consolas, monospace">WHERE</text>
+<text x="366" y="117" fill="#aeb4bf" font-size="15" font-weight="400">조건식</text>
+<text x="585" y="117" fill="#aeb4bf" font-size="16" font-weight="400" font-family="Consolas, monospace">ORDER BY</text>
+<text x="688" y="117" fill="#aeb4bf" font-size="15" font-weight="400">정렬식</text>
+<text x="903" y="117" fill="#d1d3d9" font-size="15" font-weight="400">적용</text>
+<rect x="281" y="132" width="679" height="37" rx="0" fill="#2e2f32" stroke="none"/>
+<rect x="281" y="132" width="57" height="148" rx="0" fill="#26282c" stroke="none"/>
+<text x="305" y="157" fill="#aeb4bf" font-size="17" font-weight="400">#</text>
+<text x="360" y="157" fill="#d1d3d9" font-size="17" font-weight="600">sku</text>
+<text x="570" y="157" fill="#d1d3d9" font-size="17" font-weight="600">units</text>
+<rect x="549" y="206" width="210" height="37" rx="0" fill="#233558" stroke="#548af7"/>
+<text x="306" y="194" fill="#aeb4bf" font-size="16" font-weight="400">1</text>
+<text x="499" y="194" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace">101</text>
+<text x="719" y="194" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace">12</text>
+<text x="306" y="231" fill="#aeb4bf" font-size="16" font-weight="400">2</text>
+<text x="499" y="231" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace">102</text>
+<text x="719" y="231" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace"> 4</text>
+<text x="306" y="268" fill="#aeb4bf" font-size="16" font-weight="400">3</text>
+<text x="499" y="268" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace">103</text>
+<text x="719" y="268" fill="#d1d3d9" font-size="18" font-weight="400" font-family="Consolas, monospace"> 8</text>
+<rect x="281" y="132" width="679" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="281" y="169" width="679" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="281" y="206" width="679" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="281" y="243" width="679" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="281" y="280" width="679" height="1" rx="0" fill="#36393e" stroke="none"/>
+<rect x="338" y="132" width="1" height="148" rx="0" fill="#40434a" stroke="none"/>
+<rect x="549" y="132" width="1" height="148" rx="0" fill="#40434a" stroke="none"/>
+<rect x="759" y="132" width="1" height="148" rx="0" fill="#40434a" stroke="none"/>
+<rect x="281" y="316" width="679" height="34" rx="0" fill="#26282c" stroke="none"/>
+<text x="296" y="339" fill="#aeb4bf" font-size="15" font-weight="400">3행</text>
+<text x="753" y="339" fill="#aeb4bf" font-size="15" font-weight="400">SQL · 500행 · 96KB · 10초</text>
+</svg>
