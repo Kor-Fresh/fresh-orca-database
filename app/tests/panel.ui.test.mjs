@@ -320,16 +320,17 @@ async function mariaPanel(t, database = '') {
       field.dispatchEvent(new Event('input', { bubbles: true }));
       field.dispatchEvent(new Event('change', { bubbles: true }));
     };
+    const enterPassword = () => set('password', 'synthetic-only');
     const setup = (name, db) => {
       window.newSource();
       set('sourceName', name);
       set('engine', 'mariadb');
       set('host', 'unit.invalid');
       set('user', 'fixture');
-      set('password', 'synthetic-only');
+      enterPassword();
       set('database', db);
     };
-    window.fixture = { set, setup, result: { ok: true, databases: ['demo_db', 'other_db'] } };
+    window.fixture = { set, setup, enterPassword, result: { ok: true, databases: ['demo_db', 'other_db'] } };
     window.orca.plugin.request = async (name, input) => {
       if (name === 'database.cancel') return null;
       const remote = input?.remote;
@@ -360,10 +361,18 @@ const change = (page, id, value) => page.evaluate(([id, value]) => window.fixtur
 const request = (name, database) => ({ name: 'database.' + name, database, valid: true });
 const options = page => page.evaluate(() => Array.from(document.querySelectorAll('#databaseList option'), o => o.value).filter(Boolean));
 
+async function changeMariaUrl(page, url) {
+  const hasPassword = () => page.evaluate(() => document.getElementById('password').value.length > 0);
+  assert.ok(await hasPassword());
+  await change(page, 'url', url);
+  assert.equal(await hasPassword(), false);
+  await page.evaluate(() => window.fixture.enterPassword());
+}
+
 for (const db of ['', 'demo_db']) {
   test('MariaDB 테스트·적용·연결 구분 ' + (db || '서버'), async t => {
     const page = await mariaPanel(t, db);
-    if (!db) await change(page, 'url', 'mariadb://unit.invalid:3306');
+    if (!db) await changeMariaUrl(page, 'mariadb://unit.invalid:3306');
     await activate(page, 'testConnection');
     assert.deepEqual(await calls(page), [request('testConnection', db)]);
     assert.equal(await tabs(page).count(), 0);
@@ -605,13 +614,13 @@ test('MariaDB 다른 소스를 열면 이전 목록과 선택 초기화', async 
 
 test('MariaDB URL 역방향 DB명 반영과 목록 동기화', async t => {
   const page = await mariaPanel(t, 'first');
-  await change(page, 'url', 'mariadb://unit.invalid:3306/demo_db');
+  await changeMariaUrl(page, 'mariadb://unit.invalid:3306/demo_db');
   assert.equal(await page.locator('#database').inputValue(), 'demo_db');
   await activate(page, 'testConnection');
   assert.equal(await page.locator('#databaseList').inputValue(), 'demo_db');
   await change(page, 'database', 'other_db');
   assert.equal(await page.locator('#databaseList').inputValue(), 'other_db');
-  await change(page, 'url', 'mariadb://unit.invalid:3306');
+  await changeMariaUrl(page, 'mariadb://unit.invalid:3306');
   assert.equal(await page.locator('#database').inputValue(), '');
   assert.deepEqual(await options(page), []);
   await activate(page, 'open');
