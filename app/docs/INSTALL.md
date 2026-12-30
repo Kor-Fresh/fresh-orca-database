@@ -1,6 +1,6 @@
 # Windows용 Orca에 Database 설치하기
 
-Orca 1.4.327 이상과 Orca CLI가 필요합니다. 아래 절차는 공개 후 사용할 안내입니다. v0.3.0 공개본의 실제 설치는 아직 검증되지 않았습니다. [공개 저장소](https://github.com/Kor-Fresh/fresh-orca-database)에서 출처와 코드를 확인하고 설치 방식 하나를 선택하세요.
+Orca 1.4.327 이상과 Orca CLI가 필요합니다. [공개 저장소](https://github.com/Kor-Fresh/fresh-orca-database)에서 출처와 코드를 확인하세요. 기존 로컬 설치와 공개 카탈로그 설치는 별도 키를 사용합니다.
 
 ## 공개 카탈로그로 설치
 
@@ -8,7 +8,15 @@ Orca 1.4.327 이상과 Orca CLI가 필요합니다. 아래 절차는 공개 후 
 2. `orca plugin install kor-fresh.fresh-orca-database --catalog <catalog-id>`의 `<catalog-id>`를 실제 등록 ID로 바꿔 실행합니다. 설치 지문도 별도로 확인하고 승인합니다.
 3. `orca plugin catalog list --json`과 `orca plugin list --json`으로 등록 출처와 설치 상태를 확인합니다.
 
-호스트 정책이 허용한 카탈로그만 자동 업데이트 대상입니다. 패널 자체의 업데이트 조회·설치 기능은 확인되지 않았습니다. `orca plugin update`는 실제 변경을 적용하므로 상태를 조회할 때는 위의 목록 명령을 사용하세요.
+이 저장소는 사용자가 추가하는 카탈로그입니다. Orca의 플러그인 설정 메뉴에서 **Update plugins automatically**를 켜거나 끄면 호스트 전체에 적용됩니다. 확인한 호스트는 자동 모드에서 6시간마다 검사하고, 이 카탈로그의 새 버전과 커밋을 처음 관찰한 뒤 12시간 동안 적용을 보류합니다. 권한 증가나 저장소 변경은 재검토 대상입니다. 개별 설치의 활성화 스위치는 자동 갱신을 제어하지 않습니다. `orca plugin update`는 실제 변경을 적용하므로 상태를 조회할 때는 위의 목록 명령을 사용하세요.
+
+### 정식판을 카탈로그에 반영하는 절차
+
+1. 권한과 배포 파일을 검토하고 깨끗한 `runtime` 커밋에 경량 태그를 지정합니다. 기존 초안 워크플로는 태그와 빌드를 비교합니다. 초안에 첨부한 ZIP의 내용과 커밋을 대조하고 추출한 루트의 `orca plugin inspect` 해시가 같은 커밋의 `orca plugin release-entry` 결과와 일치하는지 확인합니다.
+2. 공식 `entry` 및 검토한 ZIP과 SHA256SUMS의 SHA-256을 `app/scripts/catalog-release.json`에 기록하고 기본 브랜치에서 독립 검토합니다. 승인된 지문이 없는 버전은 게시해도 반영되지 않습니다. 공개 후 `node app/scripts/sync-catalog.mjs`는 변경 계획만 출력하며 일치하면 출력 없이 종료합니다.
+3. 관리자는 database-catalog 환경을 main 브랜치에만 허용합니다. 기본 권한은 읽기이며 게시 작업만 contents: write를 요청합니다. GITHUB_TOKEN은 GitHub App 설치 토큰입니다. 소유자가 앱 업로드를 허용한 범위는 이 환경에서 catalog 브랜치의 orca-catalog.json 한 파일뿐입니다. 커밋 작성자와 커미터는 Kor-Fresh로 고정합니다. main은 보호되지 않았으므로 워크플로와 승인 지문 변경을 게시 전에 별도로 검토해야 합니다. 환경 제한은 다른 워크플로의 토큰 권한까지 통제하지 않습니다.
+4. [릴리스 이벤트는 태그 커밋을 기준으로 실행](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)하며 런타임 태그에는 워크플로가 없습니다. [GITHUB_TOKEN으로 게시한 이벤트의 후속 실행도 제한됩니다](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). 따라서 기본 브랜치에서 매시 23분(UTC)에 최신 공개 정식판을 대조하거나 같은 워크플로를 수동 실행합니다. 예약이 지연되거나 비활성화될 수 있어 즉시 반영은 보장되지 않습니다.
+5. 공개 자산의 GitHub digest, 승인된 체크섬 내용, 태그와 런타임 커밋, 권한을 대조합니다. CI는 검토된 `contentHash`를 사용하며 릴리스의 코드를 실행하지 않습니다. 동일 버전은 같은 내용일 때만 건너뛰고, 역순이나 불일치는 중단합니다. 검증 계획과 게시 직전 재검증 결과가 같고 원격 부모 커밋이 정확히 일치할 때만 단일 자식 커밋으로 `catalog`의 `orca-catalog.json`을 갱신합니다. 설치와 적용은 Orca에 맡깁니다.
 
 ## 태그 또는 ZIP으로 수동 설치
 

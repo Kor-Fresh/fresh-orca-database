@@ -1,0 +1,22 @@
+{
+  "entry": {
+    "version": "0.3.0",
+    "commit": "fd16c5e4b5985f681520062e8dddeca73b1d9de7",
+    "contentHash": "136b628f5ea708dba7d19ac7160fb57eff6b6296c05ff6236eb38e068fd313a6",
+    "execution": "trusted-worker",
+    "minimumOrca": "1.4.327",
+    "name": "Database",
+    "contributes": [
+      {
+        "kind": "panels",
+        "name": "Database"
+      }
+    ],
+    "capabilities": [
+      "storage:own",
+      "secrets:own"
+    ]
+  },
+  "zipSha256": "0a03b6cbcec7052dfe2fb9549865f64825bdf645dea87bb6902ab9e634b47c41",
+  "sumsSha256": "3448d7f8b60923e589a2588c4adca8f81839087df26c2dcb61b7a5169dcf2eb6"
+}

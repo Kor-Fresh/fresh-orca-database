@@ -17,6 +17,7 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/release.yml
+!/.github/workflows/catalog.yml
 !/.gitattributes
 /app/docs/legacy/
 /app/MECHANICS.md

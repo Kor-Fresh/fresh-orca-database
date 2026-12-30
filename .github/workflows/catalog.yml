@@ -1,0 +1,74 @@
+name: Database 정식판 카탈로그 동기화
+on:
+  # 런타임 태그에는 워크플로가 없으며 토큰으로 게시한 릴리스도 확인해야 한다.
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: database-catalog
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'Kor-Fresh/fresh-orca-database' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
+      changed: ${{ steps.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - id: plan
+        run: |
+          set -euo pipefail
+          node app/scripts/sync-catalog.mjs > "$RUNNER_TEMP/verify.json"
+          if [[ -s "$RUNNER_TEMP/verify.json" ]]; then
+            echo "digest=$(sha256sum "$RUNNER_TEMP/verify.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+  sync:
+    needs: verify
+    if: needs.verify.outputs.changed == 'true' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.repository == 'Kor-Fresh/fresh-orca-database'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    environment: database-catalog
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: 승인 대기 중 바뀐 정식판과 기본 브랜치를 재검증
+        run: |
+          node app/scripts/sync-catalog.mjs > "$RUNNER_TEMP/plan.json"
+      - name: 동일 원본일 때만 카탈로그 파일 갱신
+        env:
+          EXPECTED_PLAN: ${{ needs.verify.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/plan.json"
+          test -s "$plan" || exit 0
+          test "$(sha256sum "$plan" | cut -d' ' -f1)" = "$EXPECTED_PLAN"
+          parent=$(jq -er .parent "$plan")
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # 카탈로그를 작업 트리에 풀지 않고 기존 트리의 단일 파일만 교체한다.
+          git -c credential.helper='!gh auth git-credential' fetch --no-tags origin refs/heads/catalog
+          test "$(git rev-parse FETCH_HEAD)" = "$parent"
+          test "$(git rev-parse "$parent:orca-catalog.json")" = "$(jq -er .sha "$plan")"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/catalog.index"
+          git read-tree "$parent"
+          blob=$(jq -er .content "$plan" | base64 --decode | git hash-object -w --stdin)
+          git update-index --cacheinfo "100644,$blob,orca-catalog.json"
+          test "$(git diff --cached --name-status "$parent")" = $'M\torca-catalog.json'
+          export GIT_AUTHOR_NAME=Kor-Fresh GIT_COMMITTER_NAME=Kor-Fresh
+          export GIT_AUTHOR_EMAIL=56620990+Kor-Fresh@users.noreply.github.com GIT_COMMITTER_EMAIL=56620990+Kor-Fresh@users.noreply.github.com
+          commit=$(git commit-tree "$(git write-tree)" -p "$parent" -m "$(jq -er .message "$plan")")
+          test "$(git rev-parse "$commit^")" = "$parent"
+          # 원격 기준과 배포 지문을 다시 대조하고 정확한 부모 위의 한 커밋만 전송한다.
+          node app/scripts/sync-catalog.mjs | cmp - "$plan"
+          test "$(gh api repos/Kor-Fresh/fresh-orca-database/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+          git -c credential.helper='!gh auth git-credential' push --no-follow-tags --force-with-lease="refs/heads/catalog:$parent" origin "$commit:refs/heads/catalog"
