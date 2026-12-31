@@ -8,23 +8,40 @@
 
 需要 Windows、Orca **1.4.327 或更高版本**及 Orca CLI。请单独确认受信任的工作进程支持 **Node.js 22.16 或更高版本**。SQLite 还需要 `node:sqlite`。
 
-请在**正式发布后**选择下列一种安装方式。v0.3.0 公开版本的实际安装尚未验证。开发分支 `main` 保留 `app/` 目录。计划将 `v0.3.0` 标签指向单独的发布提交，安装文件位于其根目录。
+### 通过 Git 标签安装
+
+**首次安装**时请选择一个来源。v0.3.4 标签的根目录包含插件和驱动程序，开发分支的源代码位于 `app/`。请核对 Orca 显示的发布者、仓库、文件、权限和批准指纹。
+
+```text
+orca plugin install Kor-Fresh/fresh-orca-database --environment local
+```
+
+在 **Database → 설정 → 업데이트** 查看运行版本。Git 更新功能从 v0.3.4 开始提供。
+
+在 Windows 上验证本地 Git 安装后，请关闭连接、标签页、表单和其他 Database 面板。**Git 정식판 자동 업데이트** 默认关闭。开启后立即检查，打开面板时及保持打开期间每六小时检查一次。**지금 업데이트** 仅请求一次更新。关闭开关只能取消尚未提交的请求。
+
+工作进程核对官方 GitHub 正式版和权限后，请求安装指定提交。此后版本固定在该提交，主机不再自动跟随标签。若要求批准、响应丢失或核对失败，将停止重复提交。请勿擅自重装或自动批准。
+
+先检查来源和插件标识。提交后重新打开 Database，核对面板版本、提交、权限和 `running` 状态。以下命令仅查询状态。
+
+```text
+orca plugin list --environment local --json
+```
+
+插件目录安装跟随目录版本。首次切换来源时无法保证数据迁移。卸载会删除插件数据，如需保留数据请保留原安装。可能需要重新录入配置和密码。后续同一标识的更新使用相同的存储空间，请确认仍能访问。
 
 ### 插件目录
 
-计划在 `catalog` 分支提供 `orca-catalog.json`。先运行第一条命令注册，再将第二条命令中的 `<catalog-id>` 替换为注册返回的实际 ID。**每一步**都要核对指纹并批准。
+注册后将 `<catalog-id>` 替换为返回的 ID。每一步都要检查批准指纹。
 
 ```text
 orca plugin catalog add Kor-Fresh/fresh-orca-database --ref catalog
 orca plugin install kor-fresh.fresh-orca-database --catalog <catalog-id>
 ```
 
-注册后使用 `orca plugin catalog list --json` 和 `orca plugin list --json` 查看来源和状态。`update` 会实际应用更改。只有主机策略允许的插件目录才可自动更新。尚未验证面板内的更新检查和安装功能。
+### 其他安装来源
 
-### 手动安装和更新
-
-- **标签** — 使用 `orca plugin install Kor-Fresh/fresh-orca-database@v0.3.0` 安装，之后手动更新。
-- **ZIP** — 从 [Releases](https://github.com/Kor-Fresh/fresh-orca-database/releases) 下载 `fresh-orca-database-0.3.0.zip` 和 `SHA256SUMS`，核对 ZIP 的 SHA-256 后解压。将 `orca plugin install <dir>` 中的 `<dir>` 替换为包含 `orca-plugin.json` 的文件夹再执行。
+- **ZIP** — 从 [Releases](https://github.com/Kor-Fresh/fresh-orca-database/releases) 下载 `fresh-orca-database-0.3.4.zip` 和 `SHA256SUMS`，核对 ZIP 的 SHA-256 后解压。将 `orca plugin install <dir>` 中的 `<dir>` 替换为包含 `orca-plugin.json` 的文件夹再执行。
 - **已有本地安装** — 保留 `local.fresh-orca-database`，备份原安装源文件夹，将新版文件复制到原路径，再手动执行 `orca plugin update local.fresh-orca-database`。尚未确认可沿用原标识切换到插件目录或迁移设置和密钥的官方方式。公开版 `kor-fresh.fresh-orca-database` 需要单独批准安装并重新配置，不会自动移除旧版。
 
 ## 用 SQLite 试一试

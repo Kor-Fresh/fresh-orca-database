@@ -91,6 +91,7 @@ async function panel(t, width, height, store, framed = false, version = manifest
         const { connectionId, sql, token, key } = input;
         window.calls.push({ op, connectionId, sql, token, key, path: input.path, readOnly: input.readOnly });
         switch (op) {
+          case 'gitUpdate': return {enabled:false,status:input.action==='read'?'ready':'submitted'};
           case 'forgetTemporary': return null;
           case 'isCurrent': return window.originalValid === true && connectionId === 'mock-1';
           case 'testConnection':
@@ -3257,7 +3258,7 @@ test('삭제 확인 임시 소스의 취소와 삭제', async t => {
   assert.ok(!store.writes && !await page.evaluate(() => window.calls.length));
 });
 
-test('패널 설정 업데이트와 테마 탭 전환 시 오프라인에서도 통신과 설정 변경 없이 안내한다', async t => {
+test('패널 설정 업데이트와 테마 탭 전환 시 설치 상태만 확인하고 자동 갱신은 기본으로 끈다', async t => {
   const store = sourceStore();
   store.theme = 'dark';
   const page = await panel(t, 390, 844, store);
@@ -3279,18 +3280,44 @@ test('패널 설정 업데이트와 테마 탭 전환 시 오프라인에서도 
         !get(name + 'Panel').hidden && get(name === 'theme' ? 'updatesPanel' : 'themePanel').hidden &&
         (name !== 'updates' || (get('updateVersion').checkVisibility() &&
           status.checkVisibility() && status.getAttribute('role') === 'status' &&
-          /최신.*적용.*Orca.*확인/.test(status.innerText) &&
+          /Git 설치 확인/.test(status.innerText) &&
           updates.scrollWidth <= updates.clientWidth + 1 &&
-          !updates.querySelector('button,input,select,a,[role="button"],[role="switch"]') &&
-          [/카탈로그.*허용.*자동.*적용/, /폴더.*수동.*같은.*경로.*복사/, /Git.*수동.*최신.*태그/,
+          !get('gitAuto').checked && !get('gitNow').disabled &&
+          [/카탈로그.*허용.*자동.*적용/, /폴더.*수동.*같은.*경로.*복사/, /Git.*커밋/,
             /저장소 이동.*권한 증가.*재승인/, /실패.*Orca.*오류.*승인 요청.*설치 원본/]
             .every(pattern => pattern.test(updates.innerText))));
     }, name));
   }
   await activate(page, 'closeSettings');
   assert.ok(await page.evaluate(() => !document.getElementById('settingsDialog').open &&
-    document.getElementById('themeMode').value === 'dark' && !window.calls.length));
+    document.getElementById('themeMode').value === 'dark' && window.calls.length===1 && window.calls[0].op==='gitUpdate'));
   assert.deepEqual(counts(), before);
+});
+
+test('Git 갱신은 다른 패널이 열려 있으면 보류하고 단독 실행에서만 제출한다',async t=>{
+  const store=sourceStore();
+  const page=await panel(t,480,840,store);
+  await ready(page);
+  await activate(page,'settings');
+  await activate(page,'updatesTab');
+  await page.waitForFunction(()=>!document.getElementById('gitNow').disabled);
+  await page.evaluate(async()=>{
+    let entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const shared=navigator.locks.request('kor-fresh.database.panels',{mode:'shared'},()=>new Promise(resolve=>{
+      window.releaseOther=()=>{resolve();return shared;};
+      entered();
+    }));
+    await started;
+  });
+  await activate(page,'gitNow');
+  await page.waitForFunction(()=>document.getElementById('updateStatus').textContent.includes('사용 중'));
+  assert.equal((await calls(page)).length,1);
+  await page.evaluate(()=>window.releaseOther());
+  await page.waitForFunction(async()=> (await navigator.locks.query()).held.some(lock=>lock.name==='kor-fresh.database.panels'));
+  await activate(page,'gitNow');
+  await page.waitForFunction(()=>document.getElementById('updateStatus').textContent.includes('설치 요청 접수'));
+  assert.equal((await calls(page)).length,2);
 });
 
 test('패널 테마 시스템 추종 수동 고정과 작업 유지', async t => {

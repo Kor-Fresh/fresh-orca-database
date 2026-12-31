@@ -75,7 +75,7 @@ function setup(t: TestContext) {
     assert.equal(writes, hooks.expectedWrites);
     assert.equal(logs, 0);
   });
-  assert.equal(handlers.size, 16);
+  assert.equal(handlers.size, 17);
   const call = async (name: string, input: unknown = {}, id = 'main') => handlers.get('database.' + name)!(input, {
     panel: { id, surface: 'panel', contributionId: 'database' }, signal: new AbortController().signal,
   });

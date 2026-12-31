@@ -1,8 +1,8 @@
 {
   "entry": {
-    "version": "0.3.3",
-    "commit": "62e102bc75579e34b0ef392d632b1d4670064d14",
-    "contentHash": "6fb6487dbeff60c348ce13b77efc182437fb6994a19ba8d94322870cf867a8f1",
+    "version": "0.3.4",
+    "commit": "75ae45049fcb2d97410782a71483a80bf8694546",
+    "contentHash": "3a67b759e58d0a1bcf831c308b5cce9010938c01d49781f332be1ab9b7501a79",
     "execution": "trusted-worker",
     "minimumOrca": "1.4.327",
     "name": "Database",
@@ -17,6 +17,6 @@
       "secrets:own"
     ]
   },
-  "zipSha256": "4952437e69143472c2eb7f28eec98faeddbdb94be5f48d19901de980c84350a4",
-  "sumsSha256": "cf086aa590dd5fd3bf92775181deda4e8cd6d6c24cf6552ef498b068746349f0"
+  "zipSha256": "1cf02bc34862f512261238052a61976ef4b34e516338841e9faaf7faf469bd2e",
+  "sumsSha256": "cdd03cd28dd05453cfa1c0f3588945afc4fe08a01f750f77cdf44ed33d602f93"
 }

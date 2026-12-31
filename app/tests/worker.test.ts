@@ -9,7 +9,7 @@ test('공식 패널 요청 핸들러가 호출자 패널 ID를 사용', async ()
   const api = { panels: { handle(name: string, handler: (input: unknown, context: PanelRequestContext) => unknown) { handlers.set(name, handler); return { dispose() {} }; } } } as unknown as OrcaWorkerApi;
   activate(api);
   try {
-    assert.equal(handlers.size, 16);
+    assert.equal(handlers.size, 17);
     assert.equal(typeof handlers.get('database.discardTemporaryHandle'), 'function');
     assert.deepEqual([...handlers.keys()].filter(name => /credential/i.test(name)).sort(),
       ['database.persistCredential', 'database.removeCredential', 'database.removeUnusedCredential', 'database.saveCredential']);

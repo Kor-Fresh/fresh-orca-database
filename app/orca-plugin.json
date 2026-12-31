@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "fresh-orca-database",
   "name": "Database",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "PostgreSQL, MySQL/MariaDB, SQLite 연결과 SQL·테이블·뷰·루틴 탐색",
   "engines": { "orca": ">=1.4.327" },
   "execution": "trusted-worker",

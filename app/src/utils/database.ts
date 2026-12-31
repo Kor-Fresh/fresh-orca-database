@@ -164,6 +164,7 @@ function sqlInput(value: unknown): string {
 
 export class DatabaseService {
   private sessions = new Map<string, Session>();
+  inUse() { return !!(this.sessions.size || this.connecting.size || this.inFlight.size); }
   // 취소·전환으로 패널에서 사라져도 실제 작업이 끝날 때까지 삭제를 막는다.
   private inFlight = new Set<{ credentialRef?: string; issuedRef?: string }>();
   private connecting = new Map<string, { controller: AbortController; testing: boolean; credentialRef?: string; scope?: string }>();
