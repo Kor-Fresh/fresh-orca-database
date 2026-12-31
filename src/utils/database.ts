@@ -9,13 +9,14 @@ import { sourceKey, TemporaryCredentials } from './temporary.ts';
 import type { TemporaryLogin, TemporarySource, PersistCredentialInput, DiscardTemporaryHandleInput } from '../protocol.ts';
 import { remoteConfig, remoteLabel } from './remote-config.ts';
 import { canSavePassword, CredentialError, type Credentials } from './credentials.ts';
-import { connectionErrorCodes, connectionErrorStages, type ConnectionErrorCode, type ConnectionErrorStage } from '../protocol.ts';
-import type { ConnectionInfo, ConnectionTestResult, CredentialReference, RemoteTestResult, QueryResult, Table, WriteTicket, RemoteConnection } from '../protocol.ts';
+import { defaultReadSeconds, validReadSeconds, connectionErrorCodes, connectionErrorStages, type ConnectionErrorCode, type ConnectionErrorStage } from '../protocol.ts';
+import type { ConsoleTarget, ConnectionInfo, ConnectionTestResult, CredentialReference, RemoteTestResult, QueryResult, Table, WriteTicket, RemoteConnection } from '../protocol.ts';
 
-type Session = { info: ConnectionInfo; path: string; credentialRef?: string; remote?: RemoteConnection; readOnly: boolean; revoked?: boolean; used: number; ticket?: WriteTicket; job?: ChildProcess;
+type Session = { info: ConnectionInfo; path: string; credentialRef?: string; remote?: RemoteConnection; readOnly: boolean; revoked?: boolean; used: number; ticket?: WriteTicket & { target?: ConsoleTarget }; job?: ChildProcess;
   scope?: string; temporaryKey?: string; documentId?: string; generation?: number;
   issuedRef?: string; persistence?: { consumed: boolean } };
-type JobInput = { path: string; sql: string; write: boolean; schema?: boolean; remote?: RemoteConnection; action?: 'databases' | 'query' | 'schema' | 'describe'; object?: Table };
+export class ReadTimeoutError extends Error {}
+type JobInput = { timeoutSeconds?: number; path: string; sql: string; write: boolean; schema?: boolean; remote?: RemoteConnection; action?: 'databases' | 'query' | 'schema' | 'describe'; object?: Table };
 
 // 자식에서도 같은 허용 목록을 사용하도록 외부 참조 없이 직렬화한다.
 function safeFailure(code: unknown, stage: unknown, codes: typeof connectionErrorCodes, stages: typeof connectionErrorStages) {
@@ -88,7 +89,7 @@ export class ConnectionJobError extends Error {
   }
 }
 
-export function executeJob<T>(input: JobInput, signal?: AbortSignal, started?: (worker: ChildProcess) => void, timeoutMs = 10000): Promise<T> {
+export function executeJob<T>(input: JobInput, signal?: AbortSignal, started?: (worker: ChildProcess) => void, timeoutMs = !input.write && input.action === 'query' ? (input.timeoutSeconds ?? defaultReadSeconds) * 1000 : 10000): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(Error('작업이 취소되었습니다.')); return; }
     const connecting = input.action === 'databases' || input.action === 'schema';
@@ -116,8 +117,13 @@ export function executeJob<T>(input: JobInput, signal?: AbortSignal, started?: (
       if (worker.exitCode === null) worker.kill();
       if (error) reject(error); else resolve(value!);
     };
-    const cancel = () => finish(Error('작업이 취소되었습니다. 쓰기 작업이었다면 다시 실행하기 전에 결과를 조회해 확인하세요.'));
-    const timer = setTimeout(() => finish(connecting ? new ConnectionJobError('TIMEOUT') : Error('실행 제한 시간 10초를 초과했습니다. 쓰기 작업은 결과를 조회해 확인하세요.')), timeoutMs);
+    const warning = input.write ? ' 쓰기 결과는 다시 조회해 확인하세요.' : '';
+    const cancel = () => finish(Error('작업이 취소되었습니다.' + warning));
+    const timer = setTimeout(() => {
+      if (connecting) finish(new ConnectionJobError('TIMEOUT'));
+      else if (input.action === 'query' && !input.write) finish(new ReadTimeoutError('조회 제한 시간 ' + timeoutMs / 1000 + '초를 초과했습니다.'));
+      else finish(Error('실행 제한 시간 10초를 초과했습니다.' + warning));
+    }, timeoutMs);
     signal?.addEventListener('abort', cancel, { once: true });
     let output = '';
     let outputBytes = 0;
@@ -133,7 +139,7 @@ export function executeJob<T>(input: JobInput, signal?: AbortSignal, started?: (
     worker.stdin.end(JSON.stringify(input));
     worker.once('error', processError);
     worker.once('close', code => {
-      if (code !== 0) { finish(connecting ? new ConnectionJobError('CHILD_EXIT') : Error('작업이 중단되었습니다. 쓰기 작업은 결과를 조회해 확인하세요.')); return; }
+      if (code !== 0) { finish(connecting ? new ConnectionJobError('CHILD_EXIT') : Error('작업이 중단되었습니다.' + warning)); return; }
       try {
         const message = JSON.parse(output);
         if (connecting && (typeof message?.ok !== 'boolean' || (message.ok && !hasOnly(message, ['ok', 'value'])))) {
@@ -395,18 +401,34 @@ export class DatabaseService {
     }
   }
 
-  async query(panel: string, id: string, sql: unknown, signal?: AbortSignal): Promise<QueryResult> {
+  private target(panel:string, session:Session, target?:ConsoleTarget) {
+    if (target === undefined) return;
+    const remote = session.remote;
+    if (!target || !remote || remote.engine === 'postgres' || !session.documentId ||
+        session.scope !== sourceKey(panel,{documentId:session.documentId,sourceId:target.sourceId}) ||
+        typeof target.database !== 'string' || !target.database || target.database.includes('\0') ||
+        (remote.database ? remote.database !== target.database :
+          !session.info.tables.some(table => table.schema === target.database))) {
+      throw Error('콘솔의 데이터 소스와 DB를 확인하고 다시 연결하세요.');
+    }
+    return target.database;
+  }
+
+  async query(panel: string, id: string, sql: unknown, signal?: AbortSignal, timeoutSeconds = defaultReadSeconds, target?:ConsoleTarget): Promise<QueryResult> {
+    if (!validReadSeconds(timeoutSeconds)) throw Error('조회 제한 시간이 올바르지 않습니다.');
     const session = this.session(panel, id);
     const statement = sqlInput(sql);
     session.ticket = undefined;
-    return this.run(session, statement, false, signal);
+    return this.run(session, statement, false, signal, timeoutSeconds,this.target(panel,session,target));
   }
 
-  prepareWrite(panel: string, id: string, sql: unknown): WriteTicket {
+  prepareWrite(panel: string, id: string, sql: unknown, target?:ConsoleTarget): WriteTicket {
     const session = this.session(panel, id);
     if (session.readOnly) throw Error('읽기 전용 연결입니다.');
-    const ticket = { token: randomUUID(), sql: sqlInput(sql), label: session.remote ? remoteLabel(session.remote) : session.path, expiresAt: Date.now() + 60000 };
-    session.ticket = ticket;
+    session.ticket = undefined;
+    const database = this.target(panel,session,target);
+    const ticket = { token: randomUUID(), sql: sqlInput(sql), label: session.remote ? remoteLabel(database ? {...session.remote,database} : session.remote) : session.path, expiresAt: Date.now() + 60000 };
+    session.ticket = target ? { ...ticket,target:{...target} } : ticket;
     return ticket;
   }
 
@@ -417,16 +439,18 @@ export class DatabaseService {
     if (!session || !ticket || token !== ticket.token || ticket.expiresAt < Date.now()) throw Error('변경 확인이 만료되었거나 유효하지 않습니다.');
     this.session(panel, session.info.id);
     session.ticket = undefined;
-    return this.run(session, ticket.sql, true, signal);
+    return this.run(session, ticket.sql, true, signal,undefined,this.target(panel,session,ticket.target));
   }
 
-  private async execute<T>(session: Session, input: JobInput, signal?: AbortSignal): Promise<T> {
+  private async execute<T>(session: Session, input: JobInput, signal?: AbortSignal, database?:string): Promise<T> {
     this.inFlight.add(session);
     try {
       const remote = session.remote && session.temporaryKey
         ? { ...session.remote, password: this.vault.active(session.temporaryKey) } : session.remote;
-      const value = await executeJob<T>({ ...input, remote }, signal, worker => { session.job = worker; });
-      if (session.revoked) throw Error('연결이 변경되었습니다. 쓰기 결과는 다시 확인하세요.');
+      const value = await executeJob<T>({ ...input, remote:database && remote ? {...remote,database} : remote }, signal, worker => { session.job = worker; });
+      if (session.revoked) throw Error(input.write ? '연결이 변경되었습니다. 쓰기 결과는 다시 확인하세요.' : '연결이 변경되었습니다.');
+      // 장시간 조회 중인 시간은 유휴 시간에 포함하지 않는다.
+      session.used = Date.now();
       return value;
     } catch (error) {
       if (error instanceof CredentialError || (error instanceof ConnectionJobError && error.code === 'AUTH_DENIED')) {
@@ -439,8 +463,8 @@ export class DatabaseService {
     finally { this.inFlight.delete(session); session.job = undefined; }
   }
 
-  private run(session: Session, sql: string, write: boolean, signal?: AbortSignal): Promise<QueryResult> {
-    return this.execute(session,{ path: session.path, action: 'query', sql, write },signal);
+  private run(session: Session, sql: string, write: boolean, signal?: AbortSignal, timeoutSeconds?: number, database?:string): Promise<QueryResult> {
+    return this.execute(session,{ path: session.path, action: 'query', sql, write, timeoutSeconds },signal,database);
   }
 
   async refresh(panel: string, id: string, signal?: AbortSignal): Promise<ConnectionInfo> {

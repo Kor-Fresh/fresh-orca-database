@@ -1,12 +1,13 @@
 import type { ConnectionErrorCode, RemoteConnection, RemoteTestResult, QueryResult, Table } from '../protocol.ts';
 
-export type RemoteJobInput = { remote: RemoteConnection; action: 'databases' | 'schema' | 'describe' | 'query'; sql: string; write: boolean; object?: Table };
+export type RemoteJobInput = { timeoutSeconds?: number; remote: RemoteConnection; action: 'databases' | 'schema' | 'describe' | 'query'; sql: string; write: boolean; object?: Table };
 
 type MysqlSchemaRow = { schema: string; kind: string; name: string };
 
 export async function remoteJob(input: RemoteJobInput, loadDriver: (name: string) => any = require): Promise<RemoteTestResult | (Table | MysqlSchemaRow)[] | QueryResult | string> {
   const { remote, action, write } = input;
   const started = Date.now();
+  const readMs = action === 'query' && !write ? (input.timeoutSeconds ?? 300) * 1000 : undefined;
   const postgres = remote.engine === 'postgres';
   const identifier = (name: string) => postgres ? '"' + name.replaceAll('"', '""') + '"' : '`' + name.replaceAll('`', '``') + '`';
   const qualified = (object: Table) => identifier(object.schema!) + '.' + identifier(object.name);
@@ -52,7 +53,7 @@ export async function remoteJob(input: RemoteJobInput, loadDriver: (name: string
     if (postgres) {
       pg = loadDriver('pg');
       stage = 'connect';
-      database = new pg.Client({ host: remote.host, port: remote.port, database: remote.database || 'postgres', user: remote.user, password: remote.password, ssl: ssl ?? false, connectionTimeoutMillis: 5000, statement_timeout: 9000, application_name: 'orca-database' });
+      database = new pg.Client({ host: remote.host, port: remote.port, database: remote.database || 'postgres', user: remote.user, password: remote.password, ssl: ssl ?? false, connectionTimeoutMillis: 5000, statement_timeout: readMs ?? 9000, application_name: 'orca-database' });
       database.on('error', () => {});
       await database.connect();
     } else {
@@ -171,7 +172,7 @@ export async function remoteJob(input: RemoteJobInput, loadDriver: (name: string
         });
         database.query(query);
       } else {
-        const query = database.query({ sql: input.sql, rowsAsArray: true });
+        const query = database.query({ sql: input.sql, rowsAsArray: true, ...(readMs ? { timeout:readMs } : {}) });
         query.on('fields', (fields: { name: string }[], index: number) => {
           try { resultSet(index ?? 0, fields.map(field => field.name)); } catch (error) { reject(error); }
         });
