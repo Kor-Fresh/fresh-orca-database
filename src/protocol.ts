@@ -45,8 +45,14 @@ export type QueryResult = {
 };
 export type WriteTicket = { token: string; sql: string; label: string; expiresAt: number };
 
+export const autoGitKey = 'database.gitAuto.v1';
+export const gitAttemptKey = 'database.gitAttempt.v1';
+export type GitAction = 'read'|'auto'|'install'|'enable'|'disable';
+export type GitState = { enabled:boolean; status:'ready'|'off'|'busy'|'blocked'|'current'|'approval'|'unknown'|'failed'|'loaded'|'submitted'; version?:string };
+
 declare module 'orca' {
   interface PluginRequests {
+    'database.gitUpdate': {input:{action:GitAction}; output:GitState};
     'database.isCurrent': { input: { connectionId: string }; output: boolean };
     'database.forgetTemporary': { input: TemporarySource; output: null };
     'database.persistCredential': { input: PersistCredentialInput; output: { ok: true; credentialRef: string } | CredentialFailure };

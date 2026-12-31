@@ -1,5 +1,6 @@
 import { defaultReadSeconds, maxReadSeconds, validReadSeconds } from '../protocol.ts';
 import { readPreference, readSql } from './read-timeout.ts';
+import { autoGitKey, gitAttemptKey, type GitAction, type GitState } from '../protocol.ts';
 import { consoleTarget } from './console-target.ts';
 import type { ConsoleTarget, Statement, ConnectionInfo, ConnectionInput, PersistCredentialInput, QueryResult, Table, RemoteConnection, WriteTicket } from '../protocol.ts';
 import { theme } from '../components/theme.ts';
@@ -22,7 +23,7 @@ const dialog = (id: string) => document.getElementById(id) as HTMLDialogElement;
 const esc = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const tool = (id: string, glyph: string, label: string, text = '') => `<button type="button" id="${id}" class="db-tool" data-action="${id}" title="${label}" aria-label="${label}">${icon(glyph)}${text}</button>`;
 document.documentElement.lang = 'ko';
-const pluginVersion = '0.3.3';
+const pluginVersion = '0.3.4';
 const style = document.createElement('style'); style.textContent = theme; document.head.append(style);
 document.body.innerHTML = `<div class="db-app" id="app">
 <aside class="db-explorer" aria-label="데이터베이스 탐색기"><div class="db-rail">${tool('toggleExplorer','database','탐색기 접기 또는 펼치기')}</div>
@@ -70,12 +71,16 @@ ${tool('loadSql','upload','SQL 열기')}<input id="sqlFile" type="file" hidden a
 <p id="secondsStatus" role="status"></p></div>
 <div id="updatesPanel" role="tabpanel" aria-labelledby="updatesTab" hidden>
 실행 중인 버전 <strong id="updateVersion">버전 확인 불가</strong>
-<p id="updateStatus" role="status">최신 버전 여부와 적용 상태는 Orca에서 확인하세요.</p>
+<p>Kor-Fresh/fresh-orca-database · Git 설치 전용</p>
+<label><input type="checkbox" id="gitAuto" disabled> Git 정식판 자동 업데이트</label>
+<button id="gitNow" disabled>지금 업데이트</button>
+<p id="updateStatus" role="status">설치 출처를 확인합니다.</p>
+<p>기본 꺼짐 · 켜면 즉시, 패널을 열 때와 6시간마다 확인합니다. 작업과 다른 패널을 닫아야 적용됩니다. 끄면 제출 전까지만 취소됩니다.</p>
 <ul>
 <li><strong>카탈로그</strong> · Orca 정책이 허용한 릴리스만 자동으로 확인하고 적용합니다.</li>
 <li><strong>기존 폴더 설치</strong> · <code>local.fresh-orca-database</code>는 제거하지 않고 수동 업데이트 시 같은 원본 경로에서 다시 복사합니다.</li>
 <li><strong>공개 버전</strong> · <code>kor-fresh.fresh-orca-database</code>는 별도 설치 승인과 설정 재등록이 필요합니다. 설정과 비밀번호 등 비밀 정보의 자동 이관은 보장되지 않습니다.</li>
-<li><strong>Git 버전 태그</strong> · 수동 업데이트 시 최신 버전 태그를 따릅니다.</li>
+<li><strong>Git 버전 태그</strong> · 공식 설치 명령으로 검증한 정식판 커밋에 고정합니다. 적용 후 패널을 다시 열어 로드를 확인하세요.</li>
 </ul>
 <strong>카탈로그 등록 후 명령 구분</strong>
 <ul>
@@ -106,6 +111,7 @@ function settingsTab(theme: boolean) {
     get(name + 'Panel').hidden = !active;
   }
   get(theme ? 'themeTab' : 'updatesTab').focus();
+  if (!theme && !updating) void updateGit('read');
 }
 get('settings').onclick = () => { settingsDialog.showModal(); settingsTab(true); };
 get('closeSettings').onclick = () => settingsDialog.close();
@@ -182,7 +188,71 @@ themeMode.onchange = () => {
   });
 };
 let storing = false, loading = !!orca.storage;
-const locked = () => loading || storing || gate.busy || gate.blocked || !!pending;
+let updating = false, updateRevision = 0;
+const locked = () => updating || loading || storing || gate.busy || gate.blocked || !!pending;
+const updateLock = 'kor-fresh.database.panels';
+const auto = get('gitAuto'), now = get('gitNow'), note = get('updateStatus');
+const notes:Record<GitState['status'],string> = {
+  ready:'Git 설치 확인 완료', off:'자동 업데이트 꺼짐', busy:'사용 중입니다. 연결과 탭, 다른 패널을 닫으세요.',
+  blocked:'공식 Git 설치 또는 동일 권한을 확인하지 못했습니다.', current:'현재 정식판을 사용 중입니다.',
+  approval:'승인이 필요합니다. Orca에서 권한을 검토하세요.', unknown:'적용 결과 미확인 · 재시도하지 말고 Orca에서 확인하세요.',
+  failed:'설정 또는 적용 확인 실패', loaded:'정식판 커밋과 실행 버전 확인 완료', submitted:'설치 요청 접수 · 다시 열어 확인하세요.'
+};
+let releasePanel:(()=>Promise<void>)|undefined;
+function keepPanel() {
+  if (!navigator.locks) return;
+  get('app').inert=true;
+  const shared = navigator.locks.request(updateLock,{mode:'shared'},()=>new Promise<void>(resolve=>{
+    get('app').inert=false;
+    releasePanel=async()=>{ resolve(); await shared; };
+    if (deferred) { deferred=false; void updateGit('auto'); }
+  })).catch(()=>{get('app').inert=false;note.textContent=notes.blocked;});
+}
+let deferred=false;
+keepPanel();
+async function updateGit(action:GitAction) {
+  if (updating && action!=='disable') return;
+  const apply = action==='install' || action==='auto' || action==='enable';
+  if (apply && (locked() || profileReadFailed || pages.length || connection || modal.open || document.hidden || !releasePanel)) {
+    if (action==='auto') deferred=true;
+    if (action!=='install') auto.checked = action==='auto';
+    note.textContent=notes.busy;
+    return;
+  }
+  const seq = ++updateRevision;
+  const send = ()=>orca.plugin.request('database.gitUpdate',{action},{timeoutMs:100000});
+  try {
+    if (apply) {
+      updating=true;
+      buttons();
+      auto.checked=action==='enable'||action==='auto'||auto.checked;
+      if (auto.checked) auto.disabled=false;
+      const releasing = releasePanel?.();
+      releasePanel=undefined;
+      await releasing;
+      now.disabled=true;
+      note.textContent='정식판과 권한 확인 중…';
+    }
+    const result = apply ? await navigator.locks.request(updateLock,{ifAvailable:true},lock=>
+      lock && !document.hidden && !loading && !storing && !modal.open && !connection && !pages.length && seq===updateRevision
+        ? send() : Promise.resolve({status:'busy',enabled:action==='auto' || (action==='install' && auto.checked)} as GitState)) : await send();
+    if (seq!==updateRevision) return;
+    auto.checked=result.enabled;
+    const ready = ['ready','off','current','loaded','busy'].includes(result.status) && !!navigator.locks;
+    auto.disabled=!ready && !result.enabled;
+    now.disabled=!ready;
+    note.textContent=notes[result.status]+(result.version?' · v'+result.version:'');
+  } catch {
+    if (seq===updateRevision) { note.textContent=notes.unknown; now.disabled=true; }
+  } finally {
+    if (apply) { updating=false; keepPanel(); buttons(); }
+  }
+}
+auto.onchange=()=>{deferred=false;void updateGit(auto.checked?'enable':'disable');};
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden && deferred) { deferred=false; void updateGit('auto'); }
+});
+now.onclick=()=>void updateGit('install');
 const valid = (page = active) => !!page && page.source === live && !!connection;
 // live는 연결에 성공한 입력의 스냅샷이다. 폼과 적용 전 설정은 권한 판단에 사용하지 않는다.
 const canWrite = () => valid() && live?.readOnly === false && connection?.demo === false && !!(live.path || live.remote);
@@ -1216,6 +1286,19 @@ if (orca.storage) {
   orca.storage.onDidChange?.(({key}) => {
     if (key.startsWith(prefix)) { storageRevision++; void loadProfiles(); }
   });
-  void loadProfiles();
+  const initialized = loadProfiles();
+  async function scheduled(start=false) {
+    try {
+      await initialized;
+      if (start && await orca.storage.get(gitAttemptKey)!==null) {
+        await updateGit('read');
+        if (now.disabled) return;
+      }
+      if (await orca.storage.get(autoGitKey)===true) void updateGit('auto');
+    } catch { note.textContent=notes.failed; }
+  }
+  void scheduled(true);
+  const timer=window.setInterval(()=>void scheduled(),6*60*60*1000);
+  window.addEventListener('pagehide',()=>{window.clearInterval(timer);releasePanel?.();},{once:true});
 }
 
