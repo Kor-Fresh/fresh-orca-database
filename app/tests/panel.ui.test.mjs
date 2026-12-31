@@ -719,14 +719,26 @@ test('권한 쓰기 재연결 후 매번 별도 승인과 승인 재사용 방�
   const page = await permissionPanel(t);
   await activate(page, 'readOnly');
   await activate(page, 'open');
+  // ??? ????? ?? ?? ??? ??? ??? DB? ????? ???.
+  await page.evaluate(() => {
+    const request = window.orca.plugin.request;
+    window.orca.plugin.request = (name, input, ...rest) => {
+      if (name === 'database.prepareWrite') window.writeTarget = structuredClone(input.target);
+      return request(name, input, ...rest);
+    };
+  });
   const prepare = async () => {
+    const sourceId = await page.locator('#tables .db-tree-row.is-active').getAttribute('data-source');
+    assert.ok(sourceId);
+    await page.evaluate(() => { window.writeTarget = null; });
     await change(page, 'sql', 'UPDATE products SET id = 42;');
     await activate(page, 'write');
     await activate(page, 'run');
     assert.ok(await page.locator('#confirm').isVisible());
     const log = await audit(page);
     assert.equal(log.at(-1).op, 'prepareWrite');
-    assert.deepEqual(log.at(-1).keys, ['connectionId', 'sql']);
+    assert.deepEqual(log.at(-1).keys, ['connectionId', 'sql', 'target']);
+    assert.deepEqual(await page.evaluate(() => window.writeTarget), { sourceId, database: 'demo_db' });
     return 'permit-' + log.length;
   };
   await prepare();
