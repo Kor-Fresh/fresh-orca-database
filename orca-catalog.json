@@ -12,6 +12,24 @@
       },
       "releases": [
         {
+          "version": "0.3.1",
+          "commit": "a0072c55ddd918886cc282384f395f481df17b08",
+          "contentHash": "196d25a87e56671bf0dc980ecbcdc63bbadc481827ab9803b80098a156957ed3",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.327",
+          "name": "Database",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Database"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "secrets:own"
+          ]
+        },
+        {
           "version": "0.3.0",
           "commit": "fd16c5e4b5985f681520062e8dddeca73b1d9de7",
           "contentHash": "136b628f5ea708dba7d19ac7160fb57eff6b6296c05ff6236eb38e068fd313a6",
