@@ -719,7 +719,7 @@ test('권한 쓰기 재연결 후 매번 별도 승인과 승인 재사용 방�
   const page = await permissionPanel(t);
   await activate(page, 'readOnly');
   await activate(page, 'open');
-  // ??? ????? ?? ?? ??? ??? ??? DB? ????? ???.
+  // 요청 전 활성 소스와 고정된 테스트 DB를 기대값으로 사용한다.
   await page.evaluate(() => {
     const request = window.orca.plugin.request;
     window.orca.plugin.request = (name, input, ...rest) => {
