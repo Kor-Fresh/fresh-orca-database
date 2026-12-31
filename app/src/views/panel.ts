@@ -1,5 +1,7 @@
-import '../protocol.ts';
-import type { ConnectionInfo, ConnectionInput, PersistCredentialInput, QueryResult, Table, RemoteConnection, WriteTicket } from '../protocol.ts';
+import { defaultReadSeconds, maxReadSeconds, validReadSeconds } from '../protocol.ts';
+import { readPreference, readSql } from './read-timeout.ts';
+import { consoleTarget } from './console-target.ts';
+import type { ConsoleTarget, Statement, ConnectionInfo, ConnectionInput, PersistCredentialInput, QueryResult, Table, RemoteConnection, WriteTicket } from '../protocol.ts';
 import { theme } from '../components/theme.ts';
 import { icon } from '../components/icons.ts';
 import { renderGrid, gridCsv } from './grid.ts';
@@ -7,7 +9,7 @@ import { mountEditor, tableSql } from './editor.ts';
 import { SessionGate, TemporaryLogins } from './session.ts';
 import { caHash, change, cleanPrevious, list, matchingRef, prefix, restore, same, sameSettings, sourceConflict, sourceOf, trackPrevious, validRef, type Profile, type Source } from './sources.ts';
 
-type Page = { id: string; source: Profile; name: string; sql: string; table?: Table; where: string; order: string; sets: QueryResult[]; index: number; filter: string; history: string[]; ddl: string };
+type Page = { target?: ConsoleTarget; id: string; source: Profile; name: string; sql: string; table?: Table; where: string; order: string; sets: QueryResult[]; index: number; filter: string; history: string[]; ddl: string };
 let sequence = 0;
 const sources: Profile[] = [], pages: Page[] = [];
 const gate = new SessionGate();
@@ -38,7 +40,7 @@ ${tool('loadSql','upload','SQL 열기')}<input id="sqlFile" type="file" hidden a
 <div id="editor" class="db-editor"></div>
 <details id="definition"><summary>구조 및 정의</summary><pre id="ddl"></pre></details>
 <section id="results" class="db-results"><div class="db-toolbar"><strong>결과</strong><select id="resultSet" aria-label="결과 집합"></select><input id="filter" type="search" aria-label="현재 결과 필터" placeholder="결과 내 검색">${tool('export','download','CSV 저장')}</div><div id="grid" class="db-grid"></div></section>
-<footer class="db-status"><span role="status" id="status">데이터 소스를 추가하세요.</span><span id="caret"></span><span>SQL · 500행 · 96KB · 10초</span></footer></main></div>
+<footer class="db-status"><span role="status" id="status">데이터 소스를 추가하세요.</span><span id="caret"></span><span>SQL · 500행 · 96KB · 조회 <span id="readLimit">300</span>초 · 쓰기 10초</span></footer></main></div>
 <dialog class="db-modal" id="sources" aria-label="데이터 소스 및 드라이버"><form id="connect" autocomplete="off" novalidate>
 <h2>데이터 소스 및 드라이버</h2><nav class="db-modal-nav"><div class="db-toolbar"><strong>데이터 소스</strong>${tool('newProfile','plus','새 데이터 소스')}${tool('duplicateProfile','copy','선택한 소스 복제')}${tool('removeProfile','trash','선택한 소스 삭제')}</div><div id="profiles"></div></nav>
 <div class="db-modal-body"><label>이름 <input id="sourceName" maxlength="100"></label>
@@ -60,8 +62,12 @@ ${tool('loadSql','upload','SQL 열기')}<input id="sqlFile" type="file" hidden a
 <footer class="db-modal-footer"><button type="button" id="testConnection">연결 테스트</button><button type="button" id="stopTest" hidden>중지</button><button type="button" id="saveSource" title="설정과 입력한 비밀번호를 별도로 저장합니다. CA는 제외됩니다.">${icon('save')}저장</button><span id="connectSaveHint"></span><button id="open" type="submit" class="primary" aria-describedby="connectSaveHint">확인 및 연결</button><button type="button" id="closeSources">취소</button><button type="button" id="apply" title="현재 패널에만 적용">적용</button></footer></form></dialog>
 <dialog id="settingsDialog" aria-labelledby="settingsTitle">
 <h2 id="settingsTitle">데이터베이스 설정 ${tool('closeSettings','close','설정 닫기')}</h2>
-<div class="db-toolbar" role="tablist" aria-label="설정 항목"><button id="themeTab" role="tab" aria-controls="themePanel">테마</button><button id="updatesTab" role="tab" aria-controls="updatesPanel">업데이트</button></div>
-<div id="themePanel" role="tabpanel" aria-labelledby="themeTab"><label>테마 <select id="themeMode"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option></select></label><p id="themeStatus" role="status"></p></div>
+<div class="db-toolbar" role="tablist" aria-label="설정 항목"><button id="themeTab" role="tab" aria-controls="themePanel">일반</button><button id="updatesTab" role="tab" aria-controls="updatesPanel">업데이트</button></div>
+<div id="themePanel" role="tabpanel" aria-labelledby="themeTab"><label>테마 <select id="themeMode"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option></select></label><p id="themeStatus" role="status"></p>
+<label>조회 제한 시간(초) <input type="number" id="readSeconds" min="1" max="${maxReadSeconds}" step="1" required></label>
+<p>1~${maxReadSeconds}초 정수 · 다음 조회부터 적용</p>
+<button id="saveSeconds">저장</button> <button id="resetSeconds">기본값 복원 (${defaultReadSeconds}초)</button>
+<p id="secondsStatus" role="status"></p></div>
 <div id="updatesPanel" role="tabpanel" aria-labelledby="updatesTab" hidden>
 실행 중인 버전 <strong id="updateVersion">버전 확인 불가</strong>
 <p id="updateStatus" role="status">최신 버전 여부와 적용 상태는 Orca에서 확인하세요.</p>
@@ -112,6 +118,34 @@ for (const id of ['themeTab','updatesTab']) {
   };
 }
 
+const preference = readPreference(orca.storage ?? { get: async () => null, set: async () => { throw Error(); } });
+const secondsField = get('readSeconds');
+function displaySeconds() {
+  secondsField.value = String(preference.seconds);
+  get('readLimit').textContent = secondsField.value;
+}
+function editingSeconds(disabled:boolean) {
+  secondsField.disabled = get('saveSeconds').disabled = get('resetSeconds').disabled = disabled;
+}
+editingSeconds(true);
+void preference.ready.then(() => { displaySeconds(); editingSeconds(false); },() => {
+  displaySeconds(); get('secondsStatus').textContent = '설정을 읽지 못해 기본값을 사용합니다.';
+});
+settingsDialog.addEventListener('close',displaySeconds);
+async function saveSeconds(value:number) {
+  const note = get('secondsStatus');
+  if (!validReadSeconds(value)) { note.textContent = '허용 범위의 정수를 입력하세요.'; return; }
+  editingSeconds(true);
+  try { await preference.save(value); note.textContent = '조회 제한 시간을 저장했습니다.'; }
+  catch { note.textContent = '저장을 확인하지 못해 기존 값을 유지합니다.'; }
+  finally { displaySeconds(); editingSeconds(false); }
+}
+get('saveSeconds').onclick = () => void saveSeconds(secondsField.valueAsNumber);
+get('resetSeconds').onclick = () => void saveSeconds(defaultReadSeconds);
+async function query(input:Statement,current:()=>boolean) {
+  await preference.ready.catch(() => {});
+  return readSql(input,preference.seconds,current,(payload,options) => orca.plugin.request('database.query',payload,options));
+}
 const themeKey = 'database.theme.v1', themeMode = get('themeMode');
 const scheme = matchMedia('(prefers-color-scheme: dark)');
 const classes = document.documentElement.classList;
@@ -210,7 +244,9 @@ async function verifyOriginal(original: ConnectionInfo) {
   } catch { /* 확인할 수 없는 세션에서는 실행하지 않는다. */ }
   if (original === connection) invalidate();
 }
+let writing = false;
 async function stop(disconnect = false) {
+  const wasWriting = writing;
   if (disconnect) { logins.clear(); invalidate(); }
   pending = undefined;
   if (confirmBox.open) confirmBox.close();
@@ -220,7 +256,7 @@ async function stop(disconnect = false) {
       const result = await (disconnect ? orca.plugin.request('database.disconnect') : orca.plugin.request('database.cancel'));
       if (result !== null) throw Error();
     });
-    status(disconnect ? (modal.open ? '이전 연결을 해제했습니다. 변경한 설정으로 다시 연결하세요.' : '연결 해제됨') : '중지 요청 완료 · 쓰기 결과는 다시 조회하세요.');
+    status(disconnect ? (modal.open ? '이전 연결을 해제했습니다. 변경한 설정으로 다시 연결하세요.' : '연결 해제됨') : wasWriting ? '중지 요청 완료 · 쓰기 결과는 다시 조회하세요.' : '중지 요청 완료');
   } catch { invalidate(); }
   buttons();
 }
@@ -251,8 +287,9 @@ function display() {
     tab.setAttribute('role','tab'); tab.tabIndex = 0;
     tab.setAttribute('aria-selected', String(page === p));
     tab.dataset.tab = page.id; tab.dataset.source = page.source.id;
-    tab.title = page.source.name + ' / ' + page.name;
-    tab.innerHTML = icon(page.table ? 'table' : 'console') + '<span>' + esc(page.name) + ' · ' + esc(page.source.name) + '</span>' + tool('close-' + page.id,'close','탭 닫기');
+    const caption = page.name + (page.target ? ' [' + page.target.database + ']' : '');
+    tab.title = page.source.name + ' / ' + caption;
+    tab.innerHTML = icon(page.table ? 'table' : 'console') + '<span>' + esc(caption) + ' · ' + esc(page.source.name) + '</span>' + tool('close-' + page.id,'close','탭 닫기');
     tab.onclick = () => { if (!locked() && page !== active) { active = page; display(); } };
     tab.onkeydown = e => { if (e.key === 'Enter' && e.target === tab) tab.click(); };
     tab.querySelector('button')!.onclick = e => {
@@ -273,14 +310,21 @@ function display() {
   (document.getElementById('definition') as HTMLDetailsElement).open = !!p?.ddl && !p.table;
   for (const id of ['editor','writeLabel','loadSql','history']) get(id).hidden = !p || !!p.table;
   get('editor').replaceChildren(); get('caret').textContent = '';
-  if (p && !p.table) mountEditor(get('editor'),p.sql, sql => { p.sql = sql; }, run);
+  if (p && !p.table) {
+    const owner = connection?.id;
+    mountEditor(get('editor'),p.sql, sql => { p.sql = sql; }, statement => {
+      if (active === p && owner === connection?.id) run(statement);
+    }, p.source.remote?.engine === 'mysql' || p.source.remote?.engine === 'mariadb');
+  }
   drawResult();
   status(p && !sources.includes(p.source) ? '설정 변경 전 탭입니다. SQL을 복사하거나 새 콘솔을 여세요.' :
     p ? valid() ? p.source.name + ' · ' + access() : '이 탭의 데이터 소스에 다시 연결하세요.' : sources.length ? '탭을 여세요.' : '데이터 소스를 추가하세요.');
 }
+let selectedSchema: string | undefined;
 function openPage(name: string, sql: string, table?: Table, ddl = '') {
   if (!live) return;
-  active = { id:'t' + ++sequence, source:live, name, sql, table, where:'', order:'', sets:[], index:0, filter:'', history:[], ddl };
+  const target = !table && connection ? consoleTarget(live.id,live.remote,connection.tables,selectedSchema) : undefined;
+  active = { target, id:'t' + ++sequence, source:live, name, sql, table, where:'', order:'', sets:[], index:0, filter:'', history:[], ddl };
   pages.push(active); display();
 }
 get('newConsole').onclick = () => { if (!locked()) openPage('콘솔 ' + (pages.length+1),'SELECT 1;'); };
@@ -290,17 +334,21 @@ function show(page: Page, result: QueryResult, sql: string) {
   drawResult();
   status(`${result.rows.length}행 · ${result.elapsedMs} ms${result.readOnly ? '' : ' · 변경 ' + result.changed + '행'}${result.truncated ? ' · 결과 잘림' : ''}`);
 }
-function run() {
+function run(statement?:string) {
   const page = active, conn = connection;
   if (!page || !conn || !valid(page) || locked() || modal.open) return;
+  if (!page.table && page.source.remote && page.source.remote.engine !== 'postgres' && !page.target) {
+    status('연결할 DB를 선택한 후 새 콘솔을 여세요.',true); return;
+  }
   const editor = get('sql');
-  const sql = page.table ? tableSql(page.sql,page.where,page.order) : editor.value.slice(editor.selectionStart ?? 0,editor.selectionEnd ?? 0) || editor.value;
+  const sql = page.table ? tableSql(page.sql,page.where,page.order) :
+    statement ?? (editor.value.slice(editor.selectionStart ?? 0,editor.selectionEnd ?? 0) || editor.value);
   const write = !page.table && get('write').checked;
   const approvalVersion = approvalEpoch;
   if (write && !canWrite()) { get('write').checked = false; status('읽기 전용 연결에서는 변경할 수 없습니다.',true); return; }
   void job(async current => {
     status('실행 중…');
-    const input = { connectionId:conn.id, sql };
+    const input = { connectionId:conn.id, sql, ...(page.target ? {target:page.target} : {}) };
     const same = () => current() && page === active && conn === connection;
     if (write) {
       const ticket = await orca.plugin.request('database.prepareWrite',input);
@@ -310,7 +358,7 @@ function run() {
       get('confirmSql').textContent = ticket.sql;
       confirmBox.showModal();
     } else {
-      const result = await orca.plugin.request('database.query',input,timeout);
+      const result = await query(input,current);
       if (same()) show(page,result,sql);
     }
   });
@@ -321,11 +369,12 @@ get('approve').onclick = () => {
   pending = undefined; confirmBox.close(); get('write').checked = false;
   void job(async current => {
     status('변경 실행 중…');
-    const result = await orca.plugin.request('database.commitWrite',{token:item.ticket.token},timeout);
+    writing = true;
+    const result = await orca.plugin.request('database.commitWrite',{token:item.ticket.token},timeout).finally(() => { writing = false; });
     if (current() && item.page === active && item.connection === connection) show(item.page,result,item.ticket.sql);
   });
 };
-get('run').onclick = get('applyFilter').onclick = run;
+get('run').onclick = get('applyFilter').onclick = () => run();
 for (const key of ['where','orderBy'] as const) {
   get(key).oninput = () => { if (active) active[key === 'where' ? 'where' : 'order'] = get(key).value; };
   get(key).onkeydown = e => { if (e.key === 'Enter') run(); };
@@ -372,7 +421,10 @@ function tree() {
     }
     for (const [schema,groups] of schemas) {
       const id = JSON.stringify([src.id,schema]);
-      row(1,schema,'schema',() => toggle(id),id);
+      row(1,schema,'schema',() => {
+        selectedSchema = collapsed.has(id) ? schema : undefined;
+        toggle(id);
+      },id);
       if (collapsed.has(id)) continue;
       for (const [type,list] of groups) {
         const key = JSON.stringify([src.id,schema,type]);
@@ -415,6 +467,7 @@ function inspect(obj: Table) {
     const key = obj.key ?? obj.name;
     const ddl = await orca.plugin.request('database.describe',{connectionId:conn.id,key},timeout);
     if (!current() || conn !== connection) return;
+    selectedSchema = obj.schema;
     if (!['table','view'].includes(obj.kind)) { openPage(obj.name,'',undefined,ddl); return; }
     const found = pages.find(p => p.source === live && p.table && (p.table.key ?? p.table.name) === key);
     const preview = obj.previewSql ?? 'SELECT * FROM "' + obj.name.replaceAll('"','""') + '" LIMIT 500;';
@@ -422,7 +475,7 @@ function inspect(obj: Table) {
     else openPage(obj.name,preview,obj,ddl);
     const page = active!;
     const sql = tableSql(preview,page.where,page.order);
-    const result = await orca.plugin.request('database.query',{connectionId:conn.id,sql},timeout);
+    const result = await query({connectionId:conn.id,sql},current);
     if (current() && page === active && conn === connection) show(page,result,sql);
   });
 }
@@ -898,6 +951,7 @@ async function storeProfile(remove?: Profile, forget = false, connected?: Connec
     proof ? '설정과 비밀번호를 저장했습니다.' : '이 기기에 설정을 저장했습니다. CA 인증서는 저장하지 않습니다.',false);
 }
 function activate(profile: Profile, info: ConnectionInfo) {
+  selectedSchema = undefined;
   live = selected = profile; connection = info;
   collapsed.delete(profile.id);
   if (active?.source !== profile) active = pages.filter(page => page.source === profile).at(-1);

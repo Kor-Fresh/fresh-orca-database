@@ -14,7 +14,7 @@ export const theme = `
   background: var(--surface);
   color:var(--text);
   --text:#d1d3d9; --secondary:#bcbec4; --active:#edf1fa; --error:#ff9999;
-  --sql-comment:#9da0a8; --sql-string:#7fbc86; --sql-number:#44b8c4; --sql-keyword:#df9b78;
+  --statement-guide:#58ad78; --sql-comment:#9da0a8; --sql-string:#7fbc86; --sql-number:#44b8c4; --sql-keyword:#df9b78;
   --current-line:#ffffff09; --selection:#31568a88;
   scrollbar-color: var(--edge) transparent;
   scrollbar-width: thin;
@@ -24,7 +24,7 @@ export const theme = `
   --panel:#f5f6f8; --surface:#fff; --chrome:#e9ecf1; --line:#d4d9e0; --edge:#a3acba;
   --text:#20242c; --secondary:#323b49; --muted:#515e70; --active:#112e53;
   --hover:#e2e8f0; --select:#c9e1ff; --focus:#175ec5; --error:#ac1b30;
-  --sql-comment:#536174; --sql-string:#14672b; --sql-number:#036375; --sql-keyword:#954213;
+  --statement-guide:#29844b; --sql-comment:#536174; --sql-string:#14672b; --sql-number:#036375; --sql-keyword:#954213;
   --current-line:#185dbc0b; --selection:#629ff652;
 }
 * {box-sizing:border-box; scrollbar-width:thin}

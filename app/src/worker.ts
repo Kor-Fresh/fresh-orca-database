@@ -3,7 +3,10 @@ import type { ConnectionFailure, ConnectionInput, CredentialReference, Credentia
 import { CredentialError, Credentials } from './utils/credentials.ts';
 import { connectionFailure, ConnectionJobError, DatabaseService, validConnection, validTest } from './utils/database.ts';
 
+import { readJobs } from './utils/read-jobs.ts';
+
 let service: DatabaseService | undefined;
+let stopReads: (() => void) | undefined;
 
 function onConnectionError(error: unknown): ConnectionFailure {
   if (error instanceof CredentialError) return { ok: false, code: error.code };
@@ -20,6 +23,8 @@ export default function activate(orca: OrcaWorkerApi) {
   const credentials = new Credentials(orca.secrets);
   const database = new DatabaseService(credentials);
   service = database;
+  const reads = readJobs(database);
+  stopReads = reads.dispose;
   // 같은 소스에서 다른 패널의 저장·삭제가 진행 중이면 지연 실행하지 않고 거부한다.
   const writing = new Set<string>();
   const invalid = { ok:false, code:'CREDENTIAL_INVALID' } as const;
@@ -62,11 +67,11 @@ export default function activate(orca: OrcaWorkerApi) {
   orca.panels.handle('database.describe', (input, context) => database.describe(context.panel.id, input?.connectionId, input?.key, context.signal));
   orca.panels.handle('database.isCurrent', (input, context) => database.isCurrent(context.panel.id, input?.connectionId));
   orca.panels.handle('database.forgetTemporary', (input, context) => database.forgetTemporary(context.panel.id, input));
-  orca.panels.handle('database.disconnect', (_input, context) => database.disconnect(context.panel.id));
-  orca.panels.handle('database.query', (input, context) => database.query(context.panel.id, input?.connectionId, input?.sql, context.signal));
-  orca.panels.handle('database.prepareWrite', (input, context) => database.prepareWrite(context.panel.id, input?.connectionId, input?.sql));
+  orca.panels.handle('database.disconnect', (_input, context) => { reads.cancel(context.panel.id); return database.disconnect(context.panel.id); });
+  orca.panels.handle('database.query', (input, context) => reads.request(context.panel.id,input,context.signal));
+  orca.panels.handle('database.prepareWrite', (input, context) => database.prepareWrite(context.panel.id, input?.connectionId, input?.sql,input?.target));
   orca.panels.handle('database.commitWrite', (input, context) => database.commitWrite(context.panel.id, input?.token, context.signal));
-  orca.panels.handle('database.cancel', (_input, context) => database.cancel(context.panel.id));
+  orca.panels.handle('database.cancel', (_input, context) => { reads.cancel(context.panel.id); return database.cancel(context.panel.id); });
 }
 
-export function deactivate() { service?.dispose(); service = undefined; }
+export function deactivate() { stopReads?.(); stopReads = undefined; service?.dispose(); service = undefined; }

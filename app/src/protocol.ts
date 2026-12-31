@@ -1,3 +1,13 @@
+export const defaultReadSeconds = 300;
+export const maxReadSeconds = 3600;
+export function validReadSeconds(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= maxReadSeconds;
+}
+export type ConsoleTarget = { sourceId: string; database: string };
+export type Statement = { connectionId: string; sql: string; target?: ConsoleTarget };
+export type ReadRequest = (Statement & { timeoutSeconds?: number }) | { connectionId: string; readId: string };
+export type ReadReply = QueryResult | { readId: string } | { timedOut: true };
+
 export type RemoteConnection = { engine: 'postgres' | 'mysql' | 'mariadb'; host: string; port: number; database?: string; user: string; password: string; tls: boolean; verifyCertificate?: boolean; ca?: string };
 export type RemoteTestResult = { ok: true; databases: string[]; databaseListUnavailable?: boolean };
 export const connectionErrorCodes = ['DRIVER_LOAD', 'DNS', 'NETWORK', 'TIMEOUT', 'TLS', 'AUTH_DENIED', 'DB_PERMISSION', 'DB_NOT_FOUND', 'CONNECTION_LIMIT', 'HOST_BLOCKED', 'HOST_NOT_ALLOWED', 'CHILD_EXIT', 'SCHEMA_LIMIT', 'SCHEMA_QUERY', 'INVALID_RESPONSE', 'UNKNOWN'] as const;
@@ -49,8 +59,8 @@ declare module 'orca' {
     'database.refresh': { input: { connectionId: string }; output: ConnectionInfo };
     'database.describe': { input: { connectionId: string; key: string }; output: string };
     'database.disconnect': { output: null };
-    'database.query': { input: { connectionId: string; sql: string }; output: QueryResult };
-    'database.prepareWrite': { input: { connectionId: string; sql: string }; output: WriteTicket };
+    'database.query': { input: ReadRequest; output: ReadReply };
+    'database.prepareWrite': { input: Statement; output: WriteTicket };
     'database.commitWrite': { input: { token: string }; output: QueryResult };
     'database.cancel': { output: null };
   }
