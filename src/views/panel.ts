@@ -22,7 +22,7 @@ const dialog = (id: string) => document.getElementById(id) as HTMLDialogElement;
 const esc = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const tool = (id: string, glyph: string, label: string, text = '') => `<button type="button" id="${id}" class="db-tool" data-action="${id}" title="${label}" aria-label="${label}">${icon(glyph)}${text}</button>`;
 document.documentElement.lang = 'ko';
-const pluginVersion = '0.3.2';
+const pluginVersion = '0.3.3';
 const style = document.createElement('style'); style.textContent = theme; document.head.append(style);
 document.body.innerHTML = `<div class="db-app" id="app">
 <aside class="db-explorer" aria-label="데이터베이스 탐색기"><div class="db-rail">${tool('toggleExplorer','database','탐색기 접기 또는 펼치기')}</div>
