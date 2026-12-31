@@ -25,7 +25,10 @@ test('커서 문장은 한 줄 복수 문장과 미완성 문장 및 인용·주
 });
 
 test('편집과 커서 및 스크롤 동기화는 선택과 실행을 건드리지 않는다', t => {
-  const el = () => ({style:{},innerHTML:'',scrollLeft:0,scrollTop:0});
+  const el = () => ({style:{},innerHTML:'',scrollLeft:0,scrollTop:0,querySelector:()=>null});
+  const observer = Object.getOwnPropertyDescriptor(globalThis,'ResizeObserver');
+  Object.defineProperty(globalThis,'ResizeObserver',{configurable:true,value:class { observe() {} }});
+  t.after(() => { if (observer) Object.defineProperty(globalThis,'ResizeObserver',observer); else Reflect.deleteProperty(globalThis,'ResizeObserver'); });
   const area = {...el(),value:'',selectionStart:0,selectionEnd:0,addEventListener() {},
     oninput:()=>{},onclick:()=>{},onscroll:()=>{}};
   const code = el(), numbers = el();
@@ -65,6 +68,12 @@ test('편집과 커서 및 스크롤 동기화는 선택과 실행을 건드리�
     area.value = text; area.selectionStart = area.selectionEnd = pos;
     press(); up();
   }
+  assert.equal(calls.length,2);
+  area.value = 'SELECT 1\n# 내부 주석;\nFROM t; SELECT 2;';
+  area.selectionStart = area.selectionEnd = area.value.indexOf('내부');
+  area.oninput();
+  assert.match(code.innerHTML,/class="db-statement"/);
+  press(); up();
   assert.equal(calls.length,2);
   area.value = "SELECT 1; UPDATE t SET a=';한글' /* ; */";
   area.selectionStart = area.selectionEnd = 15;
