@@ -14,6 +14,7 @@ const remote: RemoteConnection = { engine: 'mariadb', host: 'mock.invalid', port
 const named = { ...remote, database: 'fixture' };
 const probe = 'database.testConnection';
 const connect = 'database.connect';
+const scope = (sourceId: string = randomUUID()) => ({ documentId: randomUUID(), sourceId });
 
 function registerWorker(t: TestContext, services: Partial<Pick<OrcaWorkerApi, 'secrets' | 'storage'>> = {}) {
   const context: PanelRequestContext = { panel: { id: 'p', surface: 'panel', contributionId: 'database' }, signal: new AbortController().signal };
@@ -234,7 +235,7 @@ test('워커와 패널 재생성 후 별도 보안 저장소 인스턴스로 동
   for (const [i, reference] of structuredClone(references).entries()) {
     // 빈 DB명은 생략하고 구버전 검증 기본값은 명시적으로 복원한다.
     const target = i === 0 ? { ...remote, tls: false, verifyCertificate: true } : targets[i];
-    const input = { ...reference, path: '', readOnly: true, remote: target };
+    const input = { ...reference, source: scope(reference.sourceId), path: '', readOnly: true, remote: target };
     const changed = { ...input, remote: { ...target, host: 'other.invalid' } };
     assert.ok(isDeepStrictEqual(await call(connect, changed), invalid));
     if (target.ca) assert.ok(isDeepStrictEqual(await call(probe, { ...input, remote: named }), invalid));
@@ -261,7 +262,7 @@ test('비밀번호 참조 교체와 삭제는 다른 참조를 훼손하지 않�
   const initial = await save(first);
   assert.equal(vault.size, 1);
   assert.equal(ordinary.size, 0);
-  const use = (credentialRef: string) => ({ ...target, path: '', credentialRef });
+  const use = (credentialRef: string) => ({ ...target, source: scope(sourceId), path: '', credentialRef });
   assert.ok(isDeepStrictEqual(await request(probe, use(initial)), { ok: true, databases: ['fixture'] }));
   assert.ok(databases.mock.calls.at(-1)?.arguments[0]?.password === first);
   // 프로필 저장 실패 후 새 참조만 정리하는 순서를 모의한다.
@@ -296,7 +297,7 @@ test('저장한 대상과 일치하지 않는 참조는 연결과 테스트에 �
     sourceId, readOnly: true, remote: { ...target, password: first },
   }) as { credentialRef: string };
   assert.ok(saved?.credentialRef);
-  const input = { sourceId, credentialRef: saved.credentialRef, path: '', readOnly: true, remote: target };
+  const input = { sourceId, source: scope(sourceId), credentialRef: saved.credentialRef, path: '', readOnly: true, remote: target };
   const invalid = { ok: false, code: 'CREDENTIAL_INVALID' };
   assert.ok(isDeepStrictEqual(await request(saveCredential, { sourceId, readOnly: true, remote: target }), invalid));
   const patches = [
@@ -307,7 +308,7 @@ test('저장한 대상과 일치하지 않는 참조는 연결과 테스트에 �
   for (const name of [probe, connect]) {
     assert.ok(isDeepStrictEqual(await request(name, { ...input, remote: named }), invalid));
     for (const partial of [{ sourceId }, { credentialRef: saved.credentialRef }]) {
-      assert.ok(isDeepStrictEqual(await request(name, { path: '', remote: target, readOnly: true, ...partial }), invalid));
+      assert.ok(isDeepStrictEqual(await request(name, { path: '', source: scope(sourceId), remote: target, readOnly: true, ...partial }), invalid));
     }
     for (const change of [{ sourceId: randomUUID() }, { sourceId: 'invalid' }, { readOnly: false }, { path: 'unexpected' },
       { credentialRef: 'invalid' }, ...patches.map(patch => ({ remote: { ...target, ...patch } }))]) {
@@ -337,7 +338,7 @@ test('보안 저장소 장애는 원문 없이 반환하고 저장된 비밀번�
   const ref = { sourceId, credentialRef: saved.credentialRef };
   faults.add('get');
   for (const name of [probe, connect]) {
-    assert.ok(isDeepStrictEqual(await request(name, { ...ref, path: '', remote: named, readOnly: true }), failure));
+    assert.ok(isDeepStrictEqual(await request(name, { ...ref, source: scope(sourceId), path: '', remote: named, readOnly: true }), failure));
   }
   assert.equal(databases.mock.callCount() + tables.mock.callCount(), 0);
   faults.clear();
@@ -449,7 +450,8 @@ test('자식 종료와 응답 오류를 구분하고 실패 시 세션을 생성
     // 실제 자식의 전용 응답 파이프에 합성 응답을 보내고 종료한다.
     script = `() => { require('node:fs').writeSync(1, ${JSON.stringify(data)}); process.exit(${status}); }`;
     for (const name of [probe, connect]) {
-      const result = await request(name, { path: '', remote: { ...named, password: marker } }).catch(() => null);
+      const temporary = name === connect ? { temporary: { ...scope(), generation: 1, confirmed: true }, readOnly: true } : {};
+      const result = await request(name, { path: '', remote: { ...named, password: marker }, ...temporary }).catch(() => null);
       assert.ok(isDeepStrictEqual(result, expected), name + ' ' + label);
       if (name === connect) {
         const service = connections.mock.calls.at(-1)?.this as DatabaseService;
@@ -485,7 +487,7 @@ test('쓰기 RPC는 연결 권한과 매번 새로 발급한 일회성 승인만
   const run = t.mock.method(runner, 'run', async () => ({
     columns: [], rows: [], elapsedMs: 0, truncated: false, changed: 1, readOnly: false,
   }));
-  const open = async (options: object) => (await invoke(connect, { path: '', ...options }) as { id: string }).id;
+  const open = async (options: object) => (await invoke(connect, { path: '', source: scope(), ...options }) as { id: string }).id;
   const prepare = async (connectionId: string) => (await invoke('database.prepareWrite', {
     connectionId, sql: 'DELETE FROM fixture', readOnly: false,
   }) as { token: string }).token;

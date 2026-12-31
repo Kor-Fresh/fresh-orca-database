@@ -183,7 +183,7 @@ dialog textarea {width:100%; height:160px; resize:vertical}
 .db-modal {width:982px; height:750px; padding:0; overflow:hidden}
 .db-modal form {
   display:grid; height:100%; grid-template-columns:min(295px,30.1%) minmax(0,1fr);
-  grid-template-rows:41px minmax(0,1fr) 51px;
+  grid-template-rows:41px minmax(0,1fr) auto;
 }
 .db-modal h2 {grid-column:1/-1; display:flex; align-items:center; padding:0 16px; border-bottom:1px solid var(--edge)}
 .db-modal-nav, .db-modal-body {min-width:0; overflow:auto}
@@ -209,16 +209,18 @@ dialog textarea {width:100%; height:160px; resize:vertical}
 #security label:has(input[type=checkbox]) {display:flex}
 #tlsWarning {color:light-dark(#824506,#f1bf79); line-height:1.5; margin:8px 0; overflow-wrap:anywhere}
 #notice, #confirmTarget {overflow-wrap:anywhere}
-.db-modal-footer {grid-column:1/-1; border-top:1px solid var(--edge); border-bottom:0; gap:8px; padding:0 14px}
+.db-modal-footer {grid-column:1/-1; border-top:1px solid var(--edge); border-bottom:0; gap:8px; padding:6px 14px; min-height:51px}
 .db-modal-footer button {padding:0 14px; min-width:72px}
-#open {margin-left:auto}
+#connectSaveHint {flex:1; white-space:normal; color:var(--secondary); text-align:right; line-height:1.4}
 button.primary, #approve {background:#2862c8; border-color:#487fe5; color:white}
 button.primary:hover:enabled, #approve:hover:enabled {background:#214fa5}
 @media (max-width:760px) {
   #remote {display:block}
   .db-modal-body label, #remote label:has(#port) {grid-template-columns:86px minmax(0,1fr)}
   .db-modal-body {padding:10px}
-  .db-modal-footer {padding:0 6px; gap:4px}
+  .db-modal-footer {padding:6px; gap:4px; flex-wrap:wrap}
+  #connectSaveHint {order:-1; flex-basis:100%; text-align:left}
+  #open {margin-left:auto}
   .db-modal-footer button {padding:0 7px; min-width:0}
 }
 @media (max-width:540px) {

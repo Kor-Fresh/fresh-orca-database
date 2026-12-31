@@ -188,6 +188,9 @@ export async function remoteJob(input: RemoteJobInput, loadDriver: (name: string
     if (populated.length > 1) first.additionalResults = populated.slice(1);
     return first;
   } catch (error) {
+    if (stage === 'connect' && classify(error) === 'AUTH_DENIED') {
+      throw Object.assign(Error('인증이 거부되었습니다.'), { code: 'AUTH_DENIED' });
+    }
     if (action === 'databases' || action === 'schema') {
       const code = classify(error);
       const phase = stage === 'metadata' ? 'SCHEMA' : stage === 'connect' ? 'CONNECT' : 'DRIVER_LOAD';

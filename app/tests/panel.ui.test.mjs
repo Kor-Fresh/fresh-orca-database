@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { credentialBindingText } from '../src/protocol.ts';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 let browser;
@@ -90,6 +91,8 @@ async function panel(t, width, height, store, framed = false, version = manifest
         const { connectionId, sql, token, key } = input;
         window.calls.push({ op, connectionId, sql, token, key, path: input.path, readOnly: input.readOnly });
         switch (op) {
+          case 'forgetTemporary': return null;
+          case 'isCurrent': return window.originalValid === true && connectionId === 'mock-1';
           case 'testConnection':
           case 'connect':
             if (input.remote) throw Error('SQLite 이외의 연결 차단');
@@ -238,7 +241,8 @@ test('연결 실패 시 조회 차단', async t => {
   await openFixture(page);
   await assertFailure(page, 'open', sqliteAdvice);
   assert.equal(await page.locator('#run:enabled').count(), 0);
-  assert.deepEqual((await calls(page)).map(c => c.op), ['connect']);
+  await activate(page, 'run');
+  assert.deepEqual((await calls(page)).map(c => c.op), ['connect', 'forgetTemporary']);
 });
 
 test('패널 조회 결과의 고정 열 너비 조절과 필터링된 CSV 저장', async t => {
@@ -294,19 +298,26 @@ test('다른 소스 연결 후 이전 탭의 대상 격리', async t => {
 });
 
 test('모달에서 연결 테스트와 연결 실패 후 이전 탭 실행 차단', async t => {
-  const page = await panel(t, 1440, 900);
-  await openFixture(page);
-  await configureFixture(page, 'C:\\synthetic\\second.sqlite');
-  await page.evaluate(() => { window.failConnect = true; });
-  for (const action of ['testConnection', 'open']) {
-    await activate(page, action);
-    await assertFailure(page, action, sqliteAdvice);
+  for (const valid of [false, true]) {
+    const page = await panel(t, 1440, 900);
+    await openFixture(page);
+    await configureFixture(page, 'C:\\synthetic\\second.sqlite');
+    await page.evaluate(valid => { window.failConnect = true; window.originalValid = valid; }, valid);
+    for (const action of ['testConnection', 'open']) {
+      await activate(page, action);
+      await assertFailure(page, action, sqliteAdvice);
+    }
+    await activate(page, 'closeSources');
+    assert.equal(await tabs(page).count(), 1);
+    const history = await calls(page);
+    assert.deepEqual(history.map(c => c.op), ['connect', 'testConnection', 'connect', 'forgetTemporary', 'isCurrent']);
+    assert.ok(history.at(-1).connectionId === 'mock-1');
+    await activate(page, 'run');
+    const queries = (await calls(page)).filter(c => c.op === 'query');
+    assert.equal(queries.length, valid ? 1 : 0);
+    if (valid) assert.ok(queries[0].connectionId === 'mock-1');
+    else assert.ok(await page.locator('#run').isDisabled());
   }
-  await activate(page, 'closeSources');
-  await activate(page, 'run');
-  assert.ok(await page.locator('#run').isDisabled());
-  assert.equal(await tabs(page).count(), 1);
-  assert.deepEqual((await calls(page)).slice(-2).map(c => c.op), ['testConnection', 'connect']);
 });
 
 // MariaDB 검사는 헤드리스 문서 안에서만 DOM 이벤트를 발생시킨다.
@@ -333,6 +344,10 @@ async function mariaPanel(t, database = '') {
     window.fixture = { set, setup, enterPassword, result: { ok: true, databases: ['demo_db', 'other_db'] } };
     window.orca.plugin.request = async (name, input) => {
       if (name === 'database.cancel') return null;
+      if (name === 'database.forgetTemporary') {
+        window.fixture.cleanup = (window.fixture.cleanup ?? 0) + 1;
+        return null;
+      }
       const remote = input?.remote;
       const jsonSafe = value => value !== undefined && (typeof value !== 'object' || !value || Object.values(value).every(jsonSafe));
       window.calls.push({
@@ -348,7 +363,8 @@ async function mariaPanel(t, database = '') {
       if (name === 'database.testConnection') {
         return window.fixture.result;
       }
-      if (name === 'database.connect') return { id: 'mock-server', label: 'MariaDB', demo: false, tables: [] };
+      if (name === 'database.connect') return { id: 'mock-server', label: 'MariaDB', demo: false, tables: [],
+        ...(input.temporary ? { temporaryHandle: crypto.randomUUID() } : {}) };
       throw Error('예상하지 못한 요청');
     };
     setup('A', database);
@@ -477,6 +493,8 @@ function failureCase(label, reason, testResult, connectResult = testResult) {
       assert.ok(await page.locator('#run').isDisabled());
       assert.ok(await page.locator('#tls').isChecked());
     }
+    const cleanup = !connectResult || connectResult.ok !== false;
+    assert.equal(await page.evaluate(() => window.fixture.cleanup ?? 0), cleanup ? 1 : 0);
     assert.ok(await page.evaluate(() => window.calls.length === 2 &&
       window.calls.every((c, i) => c.name === ['database.testConnection', 'database.connect'][i] && c.valid)));
   });
@@ -636,7 +654,7 @@ async function permissionPanel(t) {
     window.orca.plugin.request = async (name, input = {}) => {
       const op = name.slice('database.'.length);
       window.audit.push({ op, readOnly: input.readOnly, keys: Object.keys(input).sort(), token: input.token });
-      if (op === 'disconnect' || op === 'cancel') return null;
+      if (op === 'forgetTemporary' || op === 'cancel') return null;
       if (op === 'prepareWrite') return {
         token: 'permit-' + window.audit.length, sql: input.sql, label: 'MariaDB', expiresAt: Date.now() + 10000
       };
@@ -685,7 +703,7 @@ test('권한 읽기 전용 연결과 테스트의 세션 유지, 변경 뒤 명�
   assert.match(await connection(page), /읽기 전용/);
   assert.deepEqual((await audit(page)).map(c => [c.op, c.readOnly]), [['connect', true], ['testConnection', true]]);
   await activate(page, 'readOnly');
-  assert.equal((await audit(page)).at(-1).op, 'disconnect');
+  assert.equal((await audit(page)).at(-1).op, 'forgetTemporary');
   assert.ok(await page.locator('#run').isDisabled());
   assert.match(await connection(page), /연결 필요|재연결|다시 연결/);
   await activate(page, 'testConnection');
@@ -789,17 +807,38 @@ test('권한 변경 이벤트가 대기 중인 승인 무효화', async t => {
   assert.ok(await page.locator('#confirm').isHidden());
   assert.ok(await page.locator('#run').isDisabled());
   await activate(page, 'approve');
-  assert.deepEqual((await audit(page)).map(c => c.op), ['connect', 'prepareWrite', 'disconnect']);
+  assert.deepEqual((await audit(page)).map(c => c.op), ['connect', 'prepareWrite', 'forgetTemporary']);
 });
 
 
 // 각 검사에서 만든 패널끼리만 공유하는 메모리 저장소다.
+const retiredPrefix = 'database.retired.v1.';
+function retiredKey({ sourceId, credentialRef }) {
+  return retiredPrefix + sourceId + '.' + credentialRef;
+}
+
+function validRetired(record) {
+  return record && Object.keys(record).sort().join() === 'binding,credentialRef,sourceId' &&
+    /^[a-f0-9]{64}$/.test(record.binding);
+}
 function sourceStore() {
-  const entries = new Map();
+  const entries = new Map(), retired = new Map();
   const store = {
-    entries, pages: new Set(), writes: 0, reads: 0, fail: false, safe: true,
+    entries, retired, tracking: [], pages: new Set(), writes: 0, reads: 0, fail: false, safe: true,
     themeWrites: 0, themeReads: 0,
     async request(page, op, key, value) {
+      if (key?.startsWith(retiredPrefix)) {
+        store.tracking.push(op);
+        if (op === 'get') return retired.get(key) ?? null;
+        if (op === 'delete') retired.delete(key);
+        else {
+          store.safe &&= op === 'set' && validRetired(value) && key === retiredKey(value) &&
+            store.vault?.get(value.credentialRef)?.binding === value.binding;
+          if (!store.safe) throw Error();
+          retired.set(key, value);
+        }
+        return;
+      }
       if (key === 'database.theme.v1') {
         if (op === 'get') { store.themeReads++; return store.theme ?? null; }
         store.themeWrites++;
@@ -814,7 +853,11 @@ function sourceStore() {
       if (op === 'keys') {
         store.reads++;
         if (store.mode === 'empty' && store.writes > 1) return [];
-        return [...entries.keys()];
+        return [...entries.keys(), ...retired.keys()];
+      }
+      if (op === 'get' && store.unreadable === key) {
+        store.unreadable = undefined;
+        return null;
       }
       if (op === 'get') return store.mode === 'missing' && store.writes > 1 ? null : entries.get(key) ?? null;
       store.writes++;
@@ -831,6 +874,10 @@ function sourceStore() {
       if (store.pause) await store.pause;
       if (op === 'delete') entries.delete(key);
       else entries.set(key, value);
+      if (store.failReadAfterWrite && op === 'set') {
+        store.unreadable = key;
+        store.failReadAfterWrite = false;
+      }
       for (const peer of store.pages) {
         if (peer !== page) await peer.evaluate(key => { window.sourceChanged?.({ key }); }, key);
       }
@@ -1027,16 +1074,17 @@ test('소스 저장 다른 패널 수정 반영과 이전 편집본 덮어쓰기
   assert.equal((await calls(page)).length + (await calls(peer)).length, 0);
 });
 
-test('소스 저장 적용과 명시 연결은 자동 저장하지 않음', async t => {
+test('소스 저장 적용만으로 쓰지 않고 명시 연결 성공 시 설정만 저장', async t => {
   const store = sourceStore();
   const page = await storedPanel(t, store);
   await sourceForm(page, 'B', true);
   await activate(page, 'apply');
-  await activate(page, 'open');
-  assert.equal(await tabs(page).count(), 1);
   assert.equal(store.writes, 0);
+  await saveForm(page, 'open');
+  assert.equal(await tabs(page).count(), 1);
+  assertSavedFixture(store);
   await reopen(page, store);
-  assert.equal(await page.locator('#tables [data-source]').count(), 0);
+  assert.equal(await page.locator('#tables [data-source]:not([data-key])').count(), 1);
 });
 
 
@@ -1166,8 +1214,8 @@ async function tlsForm(t, tls, verify, withCa = true) {
     window.fixture.result.databases = ['alternate_db', 'other_db'];
     window.fixture.secure = true;
     window.orca.plugin.request = async (name, input) => {
-      if (name === 'database.disconnect') {
-        window.fixture.disconnected = true;
+      if (name === 'database.forgetTemporary') {
+        window.fixture.forgotten = true;
         return null;
       }
       const remote = input?.remote;
@@ -1273,7 +1321,7 @@ for (const field of ['tls', 'verifyCertificate']) {
     await activate(page, 'editSource');
     await activate(page, 'ssl');
     await activate(page, field);
-    assert.ok(await page.evaluate(() => window.fixture.disconnected && window.calls.length === 1));
+    assert.ok(await page.evaluate(() => window.fixture.forgotten && window.calls.length === 1));
     assert.ok(await page.locator('#run').isDisabled());
   });
 }
@@ -1601,6 +1649,28 @@ test('객체 검색 SQL 및 다른 폼 입력 격리', async t => {
 
 
 // 비밀번호 원문 대신 합성 값의 세대와 결합 대상만 메모리에서 비교한다.
+function credentialTarget({ sourceId, remote, readOnly, credentialCaHash }) {
+  const hash = remote.ca && remote.tls && remote.verifyCertificate !== false ?
+    createHash('sha256').update(remote.ca.trim()).digest('hex') : credentialCaHash;
+  return JSON.stringify([sourceId, remote.engine, remote.host, remote.port, remote.user,
+    remote.database, remote.tls, remote.verifyCertificate ?? true, hash, readOnly]);
+}
+
+function remember(store, credentialRef, entry) {
+  const [sourceId, engine, host, port, user, database, tls, verifyCertificate, ca, readOnly] = JSON.parse(entry.target);
+  const remote = { engine, host, port, user, database, tls, verifyCertificate };
+  const binding = createHash('sha256').update(credentialBindingText({ sourceId, credentialRef },
+    remote, readOnly, ca ?? undefined), 'utf8').digest('hex');
+  store.vault.set(credentialRef, { ...entry, binding });
+}
+
+function checkTracking(store, sourceId) {
+  const old = store.entries.get('database.source.v1.' + sourceId);
+  if (!old?.credentialRef) return;
+  const record = store.retired.get(retiredKey({ sourceId, credentialRef: old.credentialRef }));
+  store.safe &&= validRetired(record) && record.binding === store.vault.get(old.credentialRef)?.binding;
+}
+
 function credentialStore() {
   const store = sourceStore();
   const vault = new Map();
@@ -1615,20 +1685,31 @@ function credentialStore() {
     const entry = vault.get(credentialRef);
     const failure = { ok: false, code: 'CREDENTIAL_STORAGE' };
     if (store.reject === op) return store.failureCode ? { ok: false, code: store.failureCode } : failure;
+    if (op === 'removeUnusedCredential') {
+      store.safe &&= validRetired(input) && store.retired.get(retiredKey(input))?.binding === input.binding &&
+        ![...store.entries.values()].some(row => row.credentialRef === credentialRef);
+      if (store.unusedFailure === 'lost') throw Error();
+      if (store.unusedFailure) return { ok: false, code: store.unusedFailure };
+      if (!entry) return { ok: false, code: 'CREDENTIAL_NOT_FOUND' };
+      if (!store.safe || entry.id !== sourceId || entry.binding !== input.binding)
+        return { ok: false, code: 'CREDENTIAL_INVALID' };
+      vault.delete(credentialRef);
+      return { ok: true };
+    }
     if (op === 'removeCredential') {
       if (!entry || entry.id !== sourceId) return { ok: false, code: 'CREDENTIAL_NOT_FOUND' };
       vault.delete(credentialRef);
       return { ok: true };
     }
-    if (op === 'disconnect' || op === 'cancel') return null;
+    if (op === 'disconnect' || op === 'cancel' || op === 'forgetTemporary') return null;
     if (!remote) return failure;
-    const target = JSON.stringify([sourceId, remote.engine, remote.host, remote.port, remote.user,
-      remote.database, remote.tls, remote.verifyCertificate, remote.ca, readOnly]);
+    const target = credentialTarget(input);
     if (op === 'saveCredential') {
+      checkTracking(store, sourceId);
       const generation = ['PASSWORD_MARKER', 'PASSWORD_MARKER_2'].indexOf(remote.password) + 1;
       if (!generation || !sourceId) return failure;
       const ref = crypto.randomUUID();
-      vault.set(ref, { id: sourceId, target, generation });
+      remember(store, ref, { id: sourceId, target, generation });
       return { ok: true, credentialRef: ref };
     }
     if (op !== 'testConnection' && op !== 'connect') return failure;
@@ -1636,7 +1717,8 @@ function credentialStore() {
     store.used.push(valid ? entry.generation : credentialRef || remote.password ? -1 : 0);
     if (credentialRef && !valid) return { ok: false, code: 'CREDENTIAL_INVALID' };
     return op === 'testConnection' ? { ok: true, databases: [] } :
-      { id: 'mock-secure', label: 'MariaDB', demo: false, tables: [] };
+      { id: 'mock-secure', label: 'MariaDB', demo: false, tables: [],
+        ...(input.temporary ? { temporaryHandle: crypto.randomUUID() } : {}) };
   };
   return store;
 }
@@ -1669,6 +1751,340 @@ async function credentialPage(t, ca = false) {
   return { page, store };
 }
 
+for (const mode of ['누락', '무효']) test('한시 재인증 최초 로그인 핸들 ' + mode + '은 활성화 금지', async t => {
+  const store = credentialStore();
+  const page = await storedPanel(t, store);
+  const rpc = store.rpc;
+  let requested = false;
+  store.rpc = (op, input) => {
+    if (op === 'connect') requested = !!input.temporary && !input.temporary.handle;
+    if (op === 'forgetTemporary') { store.events.push(op); return null; }
+    const result = rpc(op, input);
+    if (op === 'connect') delete result.temporaryHandle;
+    if (op === 'connect' && mode === '무효') result.temporaryHandle = crypto.randomUUID().replace(/^(.{14})4/, (_, prefix) => prefix + '3');
+    return result;
+  };
+  await sourceForm(page, 'A');
+  await editSetting(page, 'password', 'PASSWORD_MARKER');
+  await saveForm(page, 'open');
+  assert.ok(requested);
+  assert.equal(await tabs(page).count(), 0);
+  assert.ok(await page.locator('#run').isDisabled());
+  assert.deepEqual(store.events, ['connect', 'forgetTemporary']);
+});
+
+async function loginPair(t, saved, changePolicy = false) {
+  const store = credentialStore();
+  const page = await storedPanel(t, store);
+  const rpc = store.rpc;
+  // 모의 워커는 대상과 세대, 최신 핸들만 대조한다. 실제 재인증과 만료 시계는 BE 검사 범위다.
+  const temporary = new Map(), issued = new Set();
+  let documentId;
+  const uuid = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(value);
+  page.on('console', message => {
+    if ([...issued].some(handle => message.text().includes(handle))) store.safe = false;
+  });
+  function reauthenticate(input) {
+    const { remote, temporary: ticket } = input;
+    const { documentId: doc, sourceId, generation, confirmed, handle } = ticket ?? {};
+    documentId ??= doc;
+    const previous = temporary.get(sourceId);
+    const target = JSON.stringify([remote.engine, remote.host, remote.port, remote.user, remote.database,
+      remote.tls, remote.verifyCertificate, remote.ca, input.readOnly]);
+    const valid = uuid(doc) && doc === documentId && uuid(sourceId) && confirmed === true &&
+      !input.credentialRef && !input.sourceId && (previous ?
+        handle === previous.handle && generation === previous.generation && previous.target === target && remote.password === '' :
+        generation === 1 && !('handle' in ticket) && remote.password === (remote.database === 'A' ? 'PASSWORD_MARKER' : 'PASSWORD_MARKER_2'));
+    store.safe &&= valid;
+    if (!valid) return { ok: false, code: previous?.handle === handle ? 'CREDENTIAL_INVALID' : 'CREDENTIAL_NOT_FOUND' };
+    if (store.replay) return { temporaryHandle: store.replay === '이전' ? handle :
+      [...temporary.values()].find(entry => entry.handle !== handle).handle };
+    if (store.denied) {
+      temporary.delete(sourceId);
+      return { ok: false, code: store.denied };
+    }
+    const next = crypto.randomUUID();
+    issued.add(next);
+    temporary.set(sourceId, { handle: next, generation, target });
+    return { temporaryHandle: next };
+  }
+  let serial = 0;
+  store.rpc = (op, input) => {
+    if (op === 'query') {
+      store.events.push(op);
+      store.safe &&= input.connectionId === String(serial) && input.sql === 'SELECT ' + serial;
+      return { columns: ['id'], rows: [['result-' + serial]], elapsedMs: 1, readOnly: true, changed: 0, truncated: false };
+    }
+    if (op === 'isCurrent') {
+      store.events.push(op);
+      return input.connectionId === String(serial);
+    }
+    if (op === 'persistCredential') {
+      // 영구 저장소 거부 후에도 유효한 한시 핸들만으로 전환해야 한다.
+      store.events.push(op);
+      store.safe &&= !saved && input.handle === temporary.get(input.sourceId)?.handle && !('password' in input);
+      return { ok: false, code: 'CREDENTIAL_STORAGE' };
+    }
+    if (op !== 'connect' || saved) store.safe &&= !('temporary' in input);
+    if (op === 'connect') {
+      const scope = input.source ?? input.temporary;
+      documentId ??= scope?.documentId;
+      store.safe &&= uuid(documentId) && scope?.documentId === documentId && uuid(scope.sourceId) &&
+        (saved ? scope.sourceId === input.sourceId : scope.sourceId === input.temporary?.sourceId);
+    }
+    if (op === 'disconnect') temporary.clear();
+    if (op === 'forgetTemporary') {
+      store.events.push(op);
+      store.safe &&= input.documentId === documentId && temporary.has(input.sourceId);
+      temporary.delete(input.sourceId);
+      return null;
+    }
+    const result = rpc(op, input);
+    if (op !== 'connect' || result.ok === false) return result;
+    const ticket = saved ? {} : reauthenticate(input);
+    if (ticket.ok === false) return ticket;
+    return { ...result, ...ticket, id: String(++serial), tables: [
+      { kind: 'procedure', name: 'Attendance', schema: 'db', ddl: '' },
+      { kind: 'table', name: 'Attendance' + input.remote.database, schema: 'db', ddl: '' }
+    ] };
+  };
+  const ids = [];
+  const root = (i, arrow = false) => page.evaluate(({ id, arrow }) => {
+    const row = document.querySelector('#tables [data-source="' + id + '"]:not([data-key])');
+    (arrow ? row.querySelector('svg path') : row).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }, { id: ids[i], arrow });
+  for (const [i, name] of ['A', 'B'].entries()) {
+    await sourceForm(page, name);
+    await editSetting(page, 'database', name);
+    if (changePolicy && !i) await activate(page, 'tls');
+    if (changePolicy && i) {
+      await activate(page, 'readOnly');
+      await activate(page, 'verifyCertificate');
+      await editSetting(page, 'ca', 'KEY_MARKER');
+    }
+    await editSetting(page, 'password', i ? 'PASSWORD_MARKER_2' : 'PASSWORD_MARKER');
+    if (saved) await saveForm(page);
+    await saveForm(page, 'open');
+    await page.waitForFunction(n => document.querySelectorAll('#tabs [data-source]').length === n, i + 1);
+    ids.push(await page.evaluate(() => document.querySelector('#tables .is-active[data-source]').dataset.source));
+    await editSetting(page, 'sql', 'SELECT ' + (i + 1));
+    await saveForm(page, 'run');
+    await editSetting(page, 'sql', 'SELECT ' + (i + 10));
+    await root(i);
+  }
+  assert.ok(await page.evaluate(() => !document.getElementById('tableSearch').value &&
+    document.querySelectorAll('#tables [aria-expanded="false"]').length === 2));
+  assert.ok(ids[0] && ids[1] && ids[0] !== ids[1]);
+  assert.equal(store.events.filter(op => op === 'connect').length, 2);
+  assert.equal(store.events.filter(op => op === 'query').length, 2);
+  assert.equal(store.events.filter(op => op === 'persistCredential').length, saved ? 0 : 2);
+  assert.ok(!store.events.some(op => ['disconnect', 'prepareWrite', 'commitWrite'].includes(op)));
+  store.events.length = 0;
+  store.used.length = 0;
+  if (!saved) assert.ok(ids.every(id => temporary.has(id)));
+  return { page, store, ids, root, issued, temporary };
+}
+
+for (const saved of [false, true]) {
+  test('소스 왕복 빈 검색에서 두 로그인 재사용 ' + (saved ? '명시 저장' : '미저장'), async t => {
+    const { page, store, ids, root, issued } = await loginPair(t, saved);
+    for (const i of [0, 1, 0, 1]) {
+      await root(i, !!i);
+      await ready(page);
+      assert.ok(await page.evaluate(({ id, i }) => {
+        const row = document.querySelector('#tables [data-source="' + id + '"]:not([data-key])');
+        const objects = document.querySelectorAll('#tables [data-key]');
+        return row.getAttribute('aria-expanded') === 'true' && row.classList.contains('is-active') &&
+          objects.length === 2 && [...objects].every(item => item.dataset.source === id) &&
+          [...objects].some(item => item.title === 'Attendance' + (i ? 'B' : 'A')) &&
+          document.querySelector('#tabs [aria-selected=true]').dataset.source === id &&
+          document.getElementById('sql').value === 'SELECT ' + (i + 10) &&
+          document.getElementById('grid').textContent.includes('result-' + (i + 1)) &&
+          !document.getElementById('grid').textContent.includes('result-' + (2 - i)) &&
+          !document.getElementById('tableSearch').value && !document.getElementById('password').value &&
+          !document.getElementById('sources').open && !document.getElementById('run').disabled;
+      }, { id: ids[i], i }));
+      assert.equal(await tabs(page).count(), 2);
+      const count = store.events.length;
+      await root(i, !i);
+      assert.equal(await page.locator('#tables [data-key]').count(), 0);
+      assert.equal(store.events.length, count);
+    }
+    assert.ok(!store.events.some(op => ['disconnect', 'query', 'prepareWrite', 'commitWrite', 'saveCredential', 'persistCredential', 'set'].includes(op)));
+    if (saved) assert.deepEqual(store.used, [1, 2, 1, 2]);
+    else {
+      assert.equal(issued.size, 6);
+      assert.ok(await page.evaluate(handles => handles.every(handle => !document.body.innerHTML.includes(handle) &&
+        ![...document.querySelectorAll('input,textarea')].some(node => node.value.includes(handle))), [...issued]));
+    }
+    assert.ok(store.safe && store.noMaskSent && store.entries.size === (saved ? 2 : 0) &&
+      store.vault.size === store.entries.size);
+    await assertPrivate(page);
+  });
+}
+
+for (const replay of ['이전', '타 소스']) test('한시 재인증 핸들 중복 차단 ' + replay, async t => {
+  const { page, store, root, ids } = await loginPair(t, false);
+  store.replay = replay;
+  await root(0);
+  await ready(page);
+  assert.deepEqual(store.events, ['connect', 'forgetTemporary', 'isCurrent']);
+  assert.ok(await page.evaluate(id => document.getElementById('run').disabled &&
+    document.querySelector('#tabs [aria-selected=true]').dataset.source === id, ids[1]));
+  await assertPrivate(page);
+});
+
+for (const reason of ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_INVALID', 'AUTH_DENIED']) {
+  test('한시 재인증 거부 뒤 원본 유지와 재전송 차단 ' + reason, async t => {
+    const { page, store, ids, root } = await loginPair(t, false);
+    await root(1);
+    store.denied = reason;
+    await root(0);
+    await ready(page);
+    assert.ok(await page.evaluate(id =>
+      document.querySelector('#tabs [aria-selected=true]').dataset.source === id &&
+      document.getElementById('sql').value === 'SELECT 11' &&
+      document.getElementById('grid').textContent.includes('result-2') &&
+      !document.getElementById('run').disabled &&
+      document.querySelectorAll('#tables [data-source="' + id + '"][data-key]').length === 2 &&
+      document.getElementById('status').dataset.error === 'true', ids[1]));
+    await root(0, true);
+    await ready(page);
+    assert.equal(store.events.filter(op => op === 'connect').length, 1);
+    assert.ok(store.safe && !store.events.some(op => ['disconnect', 'query', 'saveCredential', 'set'].includes(op)));
+    await assertPrivate(page);
+  });
+}
+
+test('소스 범위 SQLite 연결은 문서와 소스만 지정하고 재인증 제외', async t => {
+  const store = credentialStore();
+  let scope;
+  store.rpc = (op, input) => {
+    store.events.push(op);
+    store.safe &&= !('temporary' in input) && !('credentialRef' in input) && !('remote' in input);
+    if (op === 'testConnection') return { ok: true };
+    if (op === 'connect') {
+      scope = input.source;
+      return { id: crypto.randomUUID(), label: 'SQLite', demo: false, tables: [] };
+    }
+    return null;
+  };
+  const page = await storedPanel(t, store);
+  await sourceForm(page, 'A', true);
+  await saveForm(page, 'testConnection');
+  await saveForm(page, 'open');
+  assert.ok(store.safe && scope?.documentId && scope.sourceId !== scope.documentId &&
+    scope.sourceId === await page.locator('#tabs [aria-selected=true]').getAttribute('data-source'));
+  assert.deepEqual(store.events, ['testConnection', 'connect', 'set']);
+  assert.ok(store.safe && store.entries.size === 1 && store.vault.size === 0);
+});
+
+test('한시 재인증 후보 정책 차이와 한도 거부 뒤 유효 원본만 실행', async t => {
+  const { page, store, root, ids } = await loginPair(t, false, true);
+  await root(1);
+  store.denied = 'CREDENTIAL_STORAGE';
+  await root(0);
+  await ready(page);
+  assert.deepEqual(store.events, ['connect', 'isCurrent']);
+  assert.ok(await page.evaluate(id => document.querySelector('#tabs [aria-selected=true]').dataset.source === id &&
+    document.getElementById('write').disabled && !document.getElementById('run').disabled &&
+    document.querySelectorAll('#tables [data-source="' + id + '"][data-key]').length === 2, ids[1]));
+  await editSetting(page, 'sql', 'SELECT 2');
+  await saveForm(page, 'run');
+  assert.deepEqual(store.events, ['connect', 'isCurrent', 'query']);
+  assert.ok(store.safe);
+  await assertPrivate(page);
+});
+
+test('한시 재인증 반대 방향 후보의 권한 TLS CA 차이와 인증 거부', async t => {
+  const { page, store, root, ids } = await loginPair(t, false, true);
+  await root(0);
+  await ready(page);
+  await activate(page, 'write');
+  store.denied = 'AUTH_DENIED';
+  await root(1, true);
+  await ready(page);
+  assert.deepEqual(store.events, ['connect', 'connect', 'isCurrent']);
+  assert.ok(store.safe && await page.evaluate(id =>
+    document.querySelector('#tabs [aria-selected=true]').dataset.source === id &&
+    !document.getElementById('write').disabled && !document.getElementById('write').checked &&
+    !document.getElementById('run').disabled && document.getElementById('sql').value === 'SELECT 10' &&
+    document.querySelectorAll('#tables [data-source="' + id + '"][data-key]').length === 2, ids[0]));
+  await assertPrivate(page);
+});
+
+test('한시 재인증 첫 로그인 취소 후 지연 성공의 후보 폐기', async t => {
+  const store = credentialStore();
+  const page = await storedPanel(t, store);
+  const rpc = store.rpc;
+  const pending = Promise.withResolvers();
+  let candidate;
+  store.rpc = async (op, input) => {
+    if (op === 'testConnection') store.safe &&= !('temporary' in input);
+    if (op === 'connect') {
+      candidate = input.temporary;
+      const result = rpc(op, input);
+      await pending.promise;
+      return result;
+    }
+    if (op === 'forgetTemporary') store.safe &&= !!candidate &&
+      input.documentId === candidate.documentId && input.sourceId === candidate.sourceId;
+    return rpc(op, input);
+  };
+  await sourceForm(page, 'A');
+  await editSetting(page, 'password', 'PASSWORD_MARKER');
+  await saveForm(page, 'testConnection');
+  assert.ok(!candidate);
+  await activate(page, 'open');
+  await page.waitForFunction(() => !document.getElementById('stopTest').hidden);
+  await activate(page, 'closeSources');
+  pending.resolve();
+  await ready(page);
+  assert.deepEqual(store.events, ['testConnection', 'connect', 'cancel', 'forgetTemporary']);
+  assert.equal(await tabs(page).count(), 0);
+  assert.ok(store.safe && !store.entries.size && !store.vault.size);
+  await assertPrivate(page);
+});
+
+test('한시 재인증 비활성 30분 경과 뒤 클릭은 원본만 유지', async t => {
+  const { page, store, root, ids } = await loginPair(t, false);
+  await page.evaluate(() => {
+    const now = Date.now();
+    Date.now = () => now + 30 * 60_000;
+  });
+  await root(0);
+  await ready(page);
+  assert.deepEqual(store.events, ['forgetTemporary']);
+  assert.ok(store.safe && await page.evaluate(id =>
+    document.querySelector('#tabs [aria-selected=true]').dataset.source === id &&
+    !document.getElementById('run').disabled && document.getElementById('status').dataset.error === 'true', ids[1]));
+});
+
+test('한시 재인증 명시 해제 뒤 양쪽 모두 재사용 금지', async t => {
+  const { page, store, root } = await loginPair(t, false);
+  await saveForm(page, 'disconnect');
+  for (const i of [0, 1]) {
+    await root(i);
+    await ready(page);
+    assert.ok(await page.evaluate(() => document.getElementById('run').disabled &&
+      !document.querySelector('#tables [data-key]') && document.getElementById('status').dataset.error === 'true'));
+  }
+  assert.deepEqual(store.events, ['disconnect']);
+  await assertPrivate(page);
+});
+
+for (const action of ['apply', 'removeProfile']) {
+  test('한시 재인증 비활성 소스 폐기 ' + action, async t => {
+    const { page, store, ids, temporary } = await loginPair(t, false);
+    await chooseSource(page, 'A');
+    if (action === 'apply') await editSetting(page, 'host', 'changed.invalid');
+    await saveForm(page, action);
+    assert.ok(store.safe && !temporary.has(ids[0]) && temporary.has(ids[1]));
+    assert.deepEqual(store.events, ['forgetTemporary']);
+    await assertPrivate(page);
+  });
+}
+
 // 각 연결에 다른 ID를 부여하고 호출 순서와 일치 여부만 검사한다.
 async function switchPanel(t, missing = '') {
   const { page, store } = await credentialPage(t);
@@ -1688,6 +2104,16 @@ async function switchPanel(t, missing = '') {
   const rpc = store.rpc;
   let serial = 0;
   store.rpc = async (op, input) => {
+    if (op === 'isCurrent') {
+      store.events.push(op);
+      if (store.current === 'error') throw new Error();
+      return input.connectionId === '1' && store.current !== false;
+    }
+    if (op === 'forgetTemporary') {
+      store.events.push(op);
+      store.safe &&= input.documentId === store.documentId && input.sourceId === b.id;
+      return null;
+    }
     if (op === 'prepareWrite') {
       store.events.push(op);
       return { token: crypto.randomUUID(), sql: input.sql, label: 'SQL', expiresAt: Date.now() + 10000 };
@@ -1700,6 +2126,9 @@ async function switchPanel(t, missing = '') {
     }
     if (op === 'disconnect' && store.failStop) throw new Error();
     if (op !== 'connect' || response?.ok === false) return response;
+    store.documentId ??= input.source?.documentId;
+    if (!store.documentId || input.source?.documentId !== store.documentId ||
+        input.source.sourceId !== input.sourceId || 'temporary' in input) return { ok: false, code: 'CREDENTIAL_INVALID' };
     return { ...response, id: String(++serial), tables: ['procedure', 'table'].map(kind =>
       ({ kind, name: 'Attendance', key: kind, schema: 'db', ddl: '' })) };
   };
@@ -1730,17 +2159,17 @@ async function switchPanel(t, missing = '') {
 }
 
 for (const arrow of [false, true]) {
-  test('소스 전환 해제 순서와 중복 차단 ' + (arrow ? '화살표' : '행'), async t => {
+  test('소스 전환 선해제 금지와 중복 차단 ' + (arrow ? '화살표' : '행'), async t => {
     const { page, store, a, b, root, pause } = await switchPanel(t);
-    const started = pause('disconnect');
+    const started = pause('connect');
     await root(b, arrow, true);
     await started();
     await root(a);
     await root(b);
-    assert.deepEqual(store.events, ['disconnect']);
+    assert.deepEqual(store.events, ['connect']);
     store.release.resolve();
     await ready(page);
-    assert.deepEqual(store.events, ['disconnect', 'connect']);
+    assert.deepEqual(store.events, ['connect']);
     assert.deepEqual(store.used, [1, 2]);
     assert.ok(await page.evaluate(id => {
       const row = document.querySelector('#tables [data-source="' + id + '"]:not([data-key])');
@@ -1755,9 +2184,9 @@ for (const arrow of [false, true]) {
     await page.evaluate(id => document.querySelector('#tabs [data-source="' + id + '"]').click(), a.id);
     assert.ok(await editor(page).inputValue() === 'SELECT 41;');
     await activate(page, 'run');
-    assert.deepEqual(store.events, ['disconnect', 'connect']);
+    assert.deepEqual(store.events, ['connect']);
     await saveForm(page, 'reconnect');
-    assert.deepEqual(store.events, ['disconnect', 'connect', 'disconnect', 'connect']);
+    assert.deepEqual(store.events, ['connect', 'connect']);
     assert.deepEqual(store.used, [1, 2, 1]);
     assert.ok(await page.evaluate(() => !document.getElementById('sources').open &&
       document.getElementById('sql').value === 'SELECT 41;' && !document.getElementById('write').disabled &&
@@ -1771,12 +2200,17 @@ for (const mode of ['password', 'ca', 'connect', 'disconnect']) {
     const { page, store, b, root } = await switchPanel(t, mode);
     if (mode === 'connect') { store.reject = mode; store.failureCode = 'AUTH_DENIED'; }
     store.failStop = mode === 'disconnect';
-    await root(b);
+    if (store.failStop) await activate(page, 'disconnect');
+    else await root(b);
     await page.waitForFunction(() => document.getElementById('status').dataset.error === 'true' ||
       document.getElementById('status').textContent.includes('다시 여세요'));
     assert.ok(await page.evaluate(() => !document.getElementById('sources').open));
     assert.equal(store.events.filter(op => op === 'connect').length, Number(mode === 'connect'));
     assert.equal(await tabs(page).count(), 1);
+    if (mode !== 'disconnect') {
+      assert.ok(!store.events.includes('disconnect'));
+      assert.ok(await page.locator('#run').isEnabled());
+    }
     if (mode === 'disconnect') {
       await root(b);
       await activate(page, 'run');
@@ -1791,11 +2225,12 @@ for (const mode of ['password', 'ca', 'connect', 'disconnect']) {
   });
 }
 
-test('소스 전환 해제 대기 중 취소하면 다음 연결 금지', async t => {
+test('소스 전환 명시적 해제 대기 중 다른 소스 연결 금지', async t => {
   const { page, store, b, root, pause } = await switchPanel(t);
   const started = pause('disconnect');
-  await root(b, true);
+  await activate(page, 'disconnect');
   await started();
+  await root(b, true);
   assert.ok(await page.evaluate(() => !document.getElementById('cancel').disabled));
   await activate(page, 'cancel');
   store.release.resolve();
@@ -1805,16 +2240,17 @@ test('소스 전환 해제 대기 중 취소하면 다음 연결 금지', async 
     !document.getElementById('sources').open && !document.querySelector('#tables [data-key]')));
 });
 
-for (const action of ['cancel', 'external']) {
-  test('소스 전환 지연 응답 격리 ' + action, async t => {
+for (const [action, current] of [['cancel', true], ['cancel', false], ['cancel', 'error'], ['external', true]]) {
+  test('소스 전환 지연 응답 격리 ' + action + ' ' + current, async t => {
     const { page, store, a, b, root, pause } = await switchPanel(t);
+    store.current = current;
     const started = pause('connect');
     await root(b);
     await started();
     await root(b, true);
     await root(a);
     await activate(page, 'run');
-    assert.deepEqual(store.events, ['disconnect', 'connect']);
+    assert.deepEqual(store.events, ['connect']);
     if (action === 'cancel') {
       await activate(page, 'cancel');
       assert.equal(store.events.at(-1), 'cancel');
@@ -1828,12 +2264,41 @@ for (const action of ['cancel', 'external']) {
     store.release.resolve();
     await ready(page);
     assert.ok(await page.evaluate(() => !document.getElementById('sources').open &&
-      document.getElementById('run').disabled && document.getElementById('sql').value === 'SELECT 41;' &&
+      document.getElementById('sql').value === 'SELECT 41;' &&
       document.querySelectorAll('#tabs [data-tab]').length === 1 && !document.querySelector('#tables [data-key]')));
-    assert.equal(store.events.filter(op => op === 'connect').length, 1);
-    if (action === 'external') assert.equal(store.events.at(-1), 'disconnect');
+    assert.equal(await page.locator('#run').isEnabled(), current === true);
+    assert.ok(store.safe);
+    assert.deepEqual(store.events, ['connect', ...(action === 'cancel' ? ['cancel'] : []), 'forgetTemporary', 'isCurrent']);
   });
 }
+
+test('소스 전환 취소 직후 원본 확인이 끝나기 전 실행 금지', async t => {
+  const { page, store, b, root, pause } = await switchPanel(t);
+  const rpc = store.rpc;
+  const checking = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  store.rpc = async (op, input) => {
+    const response = await rpc(op, input);
+    if (op !== 'isCurrent') return response;
+    checking.resolve();
+    await answer.promise;
+    return response;
+  };
+  const started = pause('connect');
+  await root(b);
+  await started();
+  await activate(page, 'cancel');
+  store.release.resolve();
+  await Promise.race([checking.promise, new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('원본 확인 요청 없음')), 2500).unref())]);
+  try {
+    assert.ok(await page.locator('#run').isDisabled());
+    await activate(page, 'run');
+    assert.deepEqual(store.events, ['connect', 'cancel', 'forgetTemporary', 'isCurrent']);
+  } finally { answer.resolve(); }
+  await ready(page);
+  assert.ok(await page.locator('#run').isEnabled());
+});
 
 test('소스 전환 외부 설정 재조회 중과 읽기 실패 뒤 이전 대상 차단', async t => {
   const { page, store, b, root } = await switchPanel(t);
@@ -1881,7 +2346,7 @@ test('소스 전환 승인 대기 중 차단과 취소 뒤 승인 재사용 금�
   await root(b);
   await ready(page);
   await activate(page, 'approve');
-  assert.deepEqual(store.events, ['prepareWrite', 'cancel', 'disconnect', 'connect']);
+  assert.deepEqual(store.events, ['prepareWrite', 'cancel', 'connect']);
   assert.ok(await page.evaluate(() => document.getElementById('write').disabled &&
     !document.getElementById('write').checked && !document.getElementById('confirm').open));
 });
@@ -1902,8 +2367,8 @@ test('보안 저장 명시 교체와 비밀번호만 삭제', async t => {
   await editSetting(page, 'password', 'PASSWORD_MARKER_2');
   assert.ok(await page.evaluate(() => !document.getElementById('password').matches(':placeholder-shown')));
   await saveForm(page);
-  assert.deepEqual(store.events.slice(2), ['saveCredential', 'set', 'removeCredential']);
-  assert.ok(store.safe && store.vault.size === 1);
+  assert.deepEqual(store.events.slice(2), ['saveCredential', 'set', 'removeUnusedCredential']);
+  assert.ok(store.safe && store.vault.size === 1 && !store.retired.size);
   await reopen(page, store);
   await chooseSource(page, 'A');
   await passwordDisplay(page, true);
@@ -2085,27 +2550,422 @@ test('재열기 명시 저장과 새 패널 재선택 및 탐색기 재연결', 
   assert.ok(store.safe && store.noMaskSent);
 });
 
-for (const action of ['apply', 'open']) {
-  test('재열기 명시 저장 없는 ' + action, async t => {
-    const store = credentialStore();
-    const page = await storedPanel(t, store);
-    await sourceForm(page, 'A');
-    await editSetting(page, 'password', 'PASSWORD_MARKER');
-    await saveForm(page, action);
-    if (action === 'apply') {
-      assert.ok(await page.evaluate(() => /변경되지|저장되지/.test(document.getElementById('notice').textContent)));
-      await activate(page, 'closeSources');
+// 비밀번호를 기억하지 않고 직전 성공 응답과 대상, 합성 입력의 구분 번호만 대조한다.
+function connectedStore() {
+  const store = credentialStore();
+  const request = store.rpc;
+  const storage = store.request;
+  let pending, written, verified, issued;
+  store.request = async (page, op, key, value) => {
+    if (key?.startsWith(retiredPrefix)) return storage(page, op, key, value);
+    if (op === 'set') {
+      written = value.credentialRef;
+      verified = false;
     }
-    else await saveForm(page, 'disconnect');
-    await chooseSource(page, 'A');
-    await passwordDisplay(page, false);
-    assert.ok(await page.evaluate(() => /저장되지/.test(document.getElementById('passwordState').textContent)));
-    assert.ok(store.vault.size === 0 && store.entries.size === 0 && store.noMaskSent);
-    assert.deepEqual(store.events, action === 'apply' ? [] : ['connect', 'disconnect']);
-    await reopen(page, store);
+    const result = await storage(page, op, key, value);
+    if (op === 'get' && written && result?.credentialRef === written) verified = true;
+    return result;
+  };
+  store.rpc = async (op, input) => {
+    if (op === 'persistCredential') {
+      checkTracking(store, input.sourceId);
+      store.events.push(op);
+      store.started?.resolve();
+      const expected = pending;
+      pending = undefined;
+      store.safe &&= !!expected && Object.keys(input).sort().join() === 'connectionId,documentId,generation,handle,sourceId' &&
+        Object.entries(expected.scope).every(([key, value]) => input[key] === value);
+      if (store.delayPersist) await store.delayPersist;
+      if (!store.safe || store.persistError) return { ok: false, code: store.persistError ?? 'CREDENTIAL_INVALID' };
+      const credentialRef = crypto.randomUUID();
+      remember(store, credentialRef, expected.entry);
+      issued = { ...expected.scope, credentialRef };
+      return { ok: true, credentialRef };
+    }
+    if (op === 'discardTemporaryHandle') {
+      store.events.push(op);
+      store.safe &&= verified && !!issued && issued.credentialRef === written && Object.keys(input).length === 6 &&
+        Object.entries(issued).every(([key, value]) => input[key] === value);
+      issued = undefined;
+      return store.discardError ? { ok: false, code: store.discardError } : { ok: true };
+    }
+    if (op === 'removeCredential' && issued && input.credentialRef === issued.credentialRef) {
+      store.safe &&= ![...store.entries.values()].some(row => row.credentialRef === issued.credentialRef);
+    }
+    if (op === 'isCurrent') {
+      store.events.push(op);
+      return input.connectionId === store.active;
+    }
+    const result = request(op, input);
+    if (op !== 'connect' || !result.id) return result;
+    result.id = store.active = crypto.randomUUID();
+    const { remote, temporary, readOnly } = input;
+    if (temporary && !temporary.handle) {
+      const { documentId, sourceId, generation, confirmed } = temporary;
+      const number = ['PASSWORD_MARKER', 'PASSWORD_MARKER_2'].indexOf(remote.password) + 1;
+      store.safe &&= confirmed === true && !!documentId && !!sourceId && generation >= 1 && !!number;
+      pending = {
+        scope: { connectionId: result.id, documentId, sourceId, generation, handle: result.temporaryHandle },
+        entry: { id: sourceId, generation: number, target: credentialTarget({ sourceId, remote, readOnly }) }
+      };
+    }
+    return result;
+  };
+  return store;
+}
+
+async function connectInput(page, name, second = false) {
+  await sourceForm(page, name);
+  await editSetting(page, 'database', name);
+  if (second) {
+    await activate(page, 'readOnly');
+    await activate(page, 'tls');
+  }
+  await editSetting(page, 'password', second ? 'PASSWORD_MARKER_2' : 'PASSWORD_MARKER');
+}
+
+test('연결 저장 안내와 두 소스의 새 문서 복원 및 저장 참조 왕복', async t => {
+  const store = connectedStore();
+  let page = await storedPanel(t, store);
+  for (const [i, name] of ['A', 'B'].entries()) {
+    await connectInput(page, name, !!i);
+    assert.ok(await page.evaluate(() => {
+      const hint = document.getElementById('connectSaveHint'), open = document.getElementById('open');
+      return hint?.checkVisibility() && open.getAttribute('aria-describedby')?.split(/\s+/).includes(hint.id) &&
+        /저장/.test(hint.innerText) && /비밀번호/.test(hint.innerText) &&
+        /저장/.test(document.getElementById('passwordState').innerText);
+    }));
+    await saveForm(page, 'open');
+    assert.ok(store.safe && store.entries.size === i + 1 && store.vault.size === i + 1);
+    assert.ok(await page.evaluate(() => !document.getElementById('run').disabled &&
+      !document.getElementById('password').value && /저장/.test(document.getElementById('status').innerText)));
+    await assertPrivate(page);
+  }
+  const sequence = ['connect', 'persistCredential', 'set', 'discardTemporaryHandle'];
+  assert.deepEqual(store.events, [...sequence, ...sequence]);
+  const [a, b] = store.entries.values();
+  assert.ok(a.id !== b.id && a.credentialRef !== b.credentialRef && !a.readOnly && b.readOnly && a.tls && !b.tls);
+  await page.close();
+  store.events.length = store.used.length = 0;
+  page = await storedPanel(t, store);
+  assert.deepEqual(store.events, []);
+  await chooseSource(page, 'A');
+  await passwordDisplay(page, true);
+  await saveForm(page, 'testConnection');
+  await saveForm(page, 'open');
+  for (const row of [b, a, b]) {
+    await page.evaluate(id => document.querySelector('#tables [data-source="' + id + '"]:not([data-key])').click(), row.id);
+    await ready(page);
+    assert.ok(await page.evaluate(id => document.querySelector('#tabs [aria-selected=true]').dataset.source === id, row.id));
+  }
+  assert.deepEqual(store.used, [1, 1, 2, 1, 2]);
+  assert.deepEqual(store.events, ['testConnection', 'connect', 'connect', 'connect', 'connect']);
+  assert.ok(store.writes === 2 && store.vault.has(a.credentialRef) && store.vault.has(b.credentialRef));
+  assert.ok(store.safe && store.noMaskSent && store.vault.size === 2);
+  await assertPrivate(page);
+});
+
+for (const [mode, code] of [
+  ['정상'], ['미반영'], ['재조회 불명'],
+  ...['CREDENTIAL_INVALID', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_STORAGE'].flatMap(code =>
+    [['거부', code], ['정리 실패', code]])
+]) {
+  test('연결 저장 편집 교체 ' + mode + (code ? ' ' + code : ''), async t => {
+    const store = connectedStore();
+    const page = await storedPanel(t, store);
+    await connectInput(page, 'A');
+    await saveForm(page);
+    const [old] = store.entries.values();
+    assert.ok(old?.credentialRef);
+    await editSetting(page, 'password', 'PASSWORD_MARKER_2');
+    if (mode === '거부') store.persistError = code;
+    if (mode === '미반영') store.mode = 'noop';
+    if (mode === '재조회 불명') store.failReadAfterWrite = true;
+    if (mode === '정리 실패') store.discardError = code;
+    store.events.length = 0;
+    await saveForm(page, 'open');
+    assert.ok(store.safe && store.noMaskSent && await page.locator('#run').isEnabled());
+    assert.equal(await tabs(page).count(), 1);
+    assert.deepEqual(store.events.slice(0, 2), ['connect', 'persistCredential']);
+    const [row] = store.entries.values();
+    const ok = mode === '정상';
+    assert.ok(row.id === old.id && store.vault.has(row.credentialRef));
+    if (ok) {
+      assert.ok(!store.retired.size && store.tracking.includes('delete'));
+      assert.ok(row.credentialRef !== old.credentialRef && !store.vault.has(old.credentialRef));
+      assert.equal(store.vault.get(row.credentialRef)?.generation, 2);
+      assert.deepEqual(store.events.slice(2).sort(), ['discardTemporaryHandle', 'removeUnusedCredential', 'set']);
+    } else if (mode === '정리 실패') {
+      assert.ok(row.credentialRef !== old.credentialRef && store.vault.has(old.credentialRef));
+      assert.deepEqual(store.events.slice(2), ['set', 'discardTemporaryHandle']);
+    } else if (mode === '재조회 불명') {
+      assert.ok(row.credentialRef !== old.credentialRef && store.vault.has(old.credentialRef));
+      assert.deepEqual(store.events.slice(2), ['set']);
+    } else {
+      assert.ok(row.credentialRef === old.credentialRef && store.vault.size === 1);
+      assert.deepEqual(store.events.slice(2), mode === '거부' ? [] : ['set', 'removeCredential']);
+    }
+    assert.ok(await page.evaluate(mode => {
+      const text = document.getElementById('status').textContent;
+      return /연결/.test(text) && (mode === '정상' ? /저장/.test(text) :
+        mode === '정리 실패' ? /정리|폐기/.test(text) : /실패|확인하지 못|확인할 수 없|미확인/.test(text));
+    }, mode));
+    await assertPrivate(page);
+    if (mode === '정리 실패' || mode === '재조회 불명') await verifyUncertain(t, page, store);
+    if (ok) {
+      await reopen(page, store);
+      await chooseSource(page, 'A');
+      await passwordDisplay(page, true);
+      await saveForm(page, 'testConnection');
+      assert.equal(store.used.at(-1), 2);
+      await saveForm(page, 'forgetPassword');
+      await passwordDisplay(page, false);
+      assert.ok(!store.vault.size && ![...store.entries.values()][0].credentialRef);
+    }
   });
 }
 
+test('연결 저장 테스트와 접속 거부는 기존 참조 유지', async t => {
+  const store = connectedStore();
+  const page = await storedPanel(t, store);
+  await connectInput(page, 'A');
+  await saveForm(page);
+  const [old] = store.entries.values();
+  await editSetting(page, 'password', 'PASSWORD_MARKER_2');
+  store.events.length = 0;
+  await saveForm(page, 'testConnection');
+  store.reject = 'connect';
+  store.failureCode = 'AUTH_DENIED';
+  await saveForm(page, 'open');
+  assert.deepEqual(store.events, ['testConnection', 'connect']);
+  assert.ok(store.safe && store.vault.size === 1 && store.vault.has(old.credentialRef));
+  assert.equal(await tabs(page).count(), 0);
+  await assertPrivate(page);
+});
+
+test('연결 저장 참조 발급 중 같은 문서 중복 저장 차단', async t => {
+  const store = connectedStore();
+  const page = await storedPanel(t, store);
+  await connectInput(page, 'A');
+  const pending = Promise.withResolvers();
+  store.started = Promise.withResolvers();
+  store.delayPersist = pending.promise;
+  await activate(page, 'open');
+  try {
+    await Promise.race([store.started.promise, new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('저장 요청 없음')), 3000).unref())]);
+    await activate(page, 'saveSource');
+    await activate(page, 'open');
+    assert.deepEqual(store.events, ['connect', 'persistCredential']);
+  } finally { pending.resolve(); }
+  await ready(page);
+  assert.ok(store.safe && store.vault.size === 1);
+  assert.deepEqual(store.events, ['connect', 'persistCredential', 'set', 'discardTemporaryHandle']);
+});
+
+test('연결 저장 적용만 하면 저장하지 않음', async t => {
+  const store = connectedStore();
+  const page = await storedPanel(t, store);
+  await connectInput(page, 'A');
+  await saveForm(page, 'apply');
+  assert.ok(await page.evaluate(() => /변경되지|저장되지/.test(document.getElementById('notice').textContent)));
+  await activate(page, 'closeSources');
+  await chooseSource(page, 'A');
+  await passwordDisplay(page, false);
+  assert.ok(!store.vault.size && !store.entries.size && store.noMaskSent);
+  assert.deepEqual(store.events, []);
+  await reopen(page, store);
+});
+
+for (const action of ['saveSource', 'open']) {
+  for (const mode of ['잠금 없음', '잠금 거부', '정책 모순']) {
+    test('이전 참조 보호 ' + action + ' ' + mode, async t => {
+      const store = connectedStore();
+      const page = await storedPanel(t, store);
+      await connectInput(page, 'A');
+      await saveForm(page);
+      const [old] = store.entries.values();
+      if (mode === '정책 모순') {
+        old.verifyCertificate = false;
+        old.credentialCaHash = createHash('sha256').update(crypto.randomUUID()).digest('hex');
+        await reopen(page, store);
+        await chooseSource(page, 'A');
+      } else {
+        await page.evaluate(absent => Object.defineProperty(navigator, 'locks', {
+          value: absent ? undefined : { request: async () => { throw Error(); } }
+        }) && undefined, mode === '잠금 없음');
+      }
+      await editSetting(page, 'password', 'PASSWORD_MARKER_2');
+      store.events.length = 0;
+      await saveForm(page, action);
+      const [current] = store.entries.values();
+      const allowed = mode === '잠금 없음';
+      assert.ok(store.safe && store.vault.has(old.credentialRef) && store.vault.has(current.credentialRef));
+      assert.equal(store.vault.size, allowed ? 2 : 1);
+      assert.equal(store.retired.size, allowed ? 1 : 0);
+      assert.deepEqual(store.events, action === 'open' ?
+        (allowed ? ['connect', 'persistCredential', 'set', 'discardTemporaryHandle'] : ['connect']) :
+        (allowed ? ['saveCredential', 'set'] : []));
+      if (allowed) await pendingCleanup(page);
+    });
+  }
+}
+
+async function pendingCleanup(page) {
+  assert.ok(await page.evaluate(() => ['notice', 'status'].some(id =>
+    /정리/.test(document.getElementById(id).textContent))));
+}
+
+async function reopenTracked(t) {
+  const store = connectedStore();
+  let page = await storedPanel(t, store);
+  await connectInput(page, 'B', true);
+  await saveForm(page);
+  await activate(page, 'closeSources');
+  await connectInput(page, 'A');
+  await saveForm(page);
+  const [peer, old] = store.entries.values();
+  store.discardError = 'CREDENTIAL_STORAGE';
+  await editSetting(page, 'password', 'PASSWORD_MARKER_2');
+  store.events.length = 0;
+  await saveForm(page, 'open');
+  assert.deepEqual(store.events, ['connect', 'persistCredential', 'set', 'discardTemporaryHandle']);
+  assert.ok(store.safe && store.retired.size === 1 && store.vault.size === 3 && await page.locator('#run').isEnabled());
+  await pendingCleanup(page);
+  await page.close();
+  store.discardError = undefined;
+  store.events.length = 0;
+  page = await storedPanel(t, store);
+  await chooseSource(page, 'A');
+  await saveForm(page, 'testConnection');
+  assert.deepEqual(store.events, ['testConnection']);
+  assert.equal(store.used.at(-1), 2);
+  store.events.length = 0;
+  return { store, page, peer, old };
+}
+
+for (const mode of ['삭제', '교체', '확정 부재', 'CREDENTIAL_STORAGE', 'CREDENTIAL_INVALID', 'lost',
+  '손상 행', '사용 중', '소유 불명', '경합']) {
+  test('이전 참조 재개방 ' + mode, async t => {
+    const { store, page, peer, old } = await reopenTracked(t);
+    const [key] = store.retired.keys();
+    const failure = ['CREDENTIAL_STORAGE', 'CREDENTIAL_INVALID', 'lost'].includes(mode);
+    if (failure) store.unusedFailure = mode;
+    if (mode === '확정 부재') store.vault.delete(old.credentialRef);
+    if (mode === '소유 불명') store.retired.get(key).sourceId = peer.id;
+    if (mode === '사용 중') {
+      peer.credentialRef = old.credentialRef;
+      await reopen(page, store);
+      await chooseSource(page, 'A');
+    }
+    if (mode === '손상 행') store.entries.set('database.source.v1.' + crypto.randomUUID(), {});
+    if (mode === '경합') {
+      const request = store.request;
+      store.request = async (...args) => {
+        if (args[1] === 'get' && args[2] === key) peer.readOnly = !peer.readOnly;
+        return request(...args);
+      };
+    }
+    const replace = mode === '교체';
+    if (replace) await editSetting(page, 'password', 'PASSWORD_MARKER');
+    await saveForm(page, replace ? 'saveSource' : 'forgetPassword');
+    const cleared = replace || mode === '삭제' || mode === '확정 부재';
+    const attempts = store.events.filter(op => op === 'removeUnusedCredential').length;
+    assert.equal(attempts, replace ? 2 : cleared || failure ? 1 : 0);
+    assert.equal(store.events.filter(op => op === 'removeCredential').length, replace ? 0 : 1);
+    assert.equal(store.retired.has(key), !cleared);
+    assert.equal(store.vault.has(old.credentialRef), !cleared);
+    assert.ok(store.safe && [...store.vault.values()].some(entry => entry.id === peer.id));
+    if (!cleared) await pendingCleanup(page);
+    if (failure) {
+      store.unusedFailure = undefined;
+      store.events.length = 0;
+      await reopen(page, store);
+      await chooseSource(page, 'A');
+      assert.deepEqual(store.events, []);
+      await editSetting(page, 'password', 'PASSWORD_MARKER');
+      await saveForm(page);
+      assert.deepEqual(store.events, ['saveCredential', 'set', 'removeUnusedCredential']);
+      assert.ok(store.safe && !store.retired.size && !store.vault.has(old.credentialRef));
+    }
+  });
+}
+
+for (const mode of ['열거 누락', '지문 교체', '키 중복', '프로필 통지']) {
+  test('이전 참조 선기록 ' + mode, async t => {
+    const { page, store } = await credentialPage(t);
+    const request = store.request;
+    let scan = false, injected = false;
+    store.request = async (...args) => {
+      const [, op, key] = args;
+      const result = await request(...args);
+      if (store.writes === 2 && store.retired.size) {
+        const [tracked] = store.retired.keys();
+        if (op === 'keys' && mode !== '프로필 통지') {
+          injected = true;
+          if (mode === '열거 누락') return result.filter(k => k !== tracked);
+          if (mode === '키 중복') return [...result, tracked];
+          store.retired.get(tracked).binding = createHash('sha256').update(crypto.randomUUID()).digest('hex');
+        }
+        if (op === 'get' && key === tracked) scan = true;
+        if (mode === '프로필 통지' && scan && op === 'get' && key.startsWith('database.source.') && !injected) {
+          injected = true;
+          await page.evaluate(key => { window.sourceChanged({ key }); }, key);
+        }
+      }
+      return result;
+    };
+    await editSetting(page, 'password', 'PASSWORD_MARKER_2');
+    await saveForm(page);
+    assert.ok(injected && store.safe && store.retired.size === 1 && store.vault.size === 2);
+    assert.deepEqual(store.events.slice(2), ['saveCredential', 'set']);
+  });
+}
+
+async function verifyUncertain(t, page, store) {
+  assert.ok(store.retired.size === 1 && store.tracking.includes('set'));
+  store.mode = undefined;
+  await page.close();
+  const fresh = await storedPanel(t, store);
+  await chooseSource(fresh, 'A');
+  await passwordDisplay(fresh, true);
+  const before = store.events.length;
+  await saveForm(fresh, 'open');
+  assert.ok(store.safe && store.used.at(-1) === 2 && store.vault.size === 2);
+  assert.deepEqual(store.events.slice(before), ['connect']);
+  await assertPrivate(fresh);
+}
+
+test('연결 저장 별도 저장 경로 재조회 불명 뒤 새 문서 복원', async t => {
+  const store = connectedStore();
+  const page = await storedPanel(t, store);
+  await connectInput(page, 'A');
+  await saveForm(page);
+  const [old] = store.entries.values();
+  await editSetting(page, 'password', 'PASSWORD_MARKER_2');
+  store.failReadAfterWrite = true;
+  store.events.length = 0;
+  await saveForm(page);
+  const [row] = store.entries.values();
+  assert.ok(row.credentialRef !== old.credentialRef && store.vault.has(old.credentialRef) &&
+    store.vault.has(row.credentialRef));
+  assert.deepEqual(store.events, ['saveCredential', 'set']);
+  await verifyUncertain(t, page, store);
+});
+
+test('연결 저장 표시 문자 입력은 접속과 저장 모두 차단', async t => {
+  const { page, store } = await credentialPage(t);
+  store.events.length = 0;
+  for (const mark of ['●', '•']) {
+    await editSetting(page, 'password', mark.repeat(6));
+    for (const id of ['open', 'saveSource', 'testConnection']) {
+      await saveForm(page, id);
+      assert.ok(await page.evaluate(() => document.getElementById('notice').dataset.error === 'true'));
+    }
+  }
+  assert.deepEqual(store.events, []);
+  assert.ok(store.safe && store.noMaskSent && store.vault.size === 1);
+});
 
 for (const code of ['CREDENTIAL_INVALID', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_STORAGE']) {
   test('재열기 참조 오류 처리 ' + code, async t => {
@@ -2152,6 +3012,12 @@ async function framedPanel(t, store) {
   const frame = parent.frames()[1];
   await ready(frame);
   return frame;
+}
+
+function assertSavedFixture(store) {
+  const [row] = store.entries.values();
+  assert.ok(store.safe && store.writes === 1 && store.entries.size === 1 && row.driver === 'sqlite' &&
+    !('credentialRef' in row) && row.name !== 'edited');
 }
 
 test('외부 탭 숨김 후 편집기와 탐색기 및 결과 상태 유지', async t => {
@@ -2205,7 +3071,7 @@ test('외부 탭 숨김 후 편집기와 탐색기 및 결과 상태 유지', as
   assert.ok(await frame.evaluate(() => document.getElementById('sources').open));
   assert.ok(await frame.evaluate(() => document.getElementById('sourceName').value === window.unsavedName));
   assert.ok(await frame.evaluate(() => window.snapshot() === window.prior));
-  assert.ok(!store.writes && !store.entries.size);
+  assertSavedFixture(store);
 });
 
 test('외부 탭 숨김 시 대기 중인 일회 승인 폐기', async t => {
@@ -2256,7 +3122,9 @@ test('외부 탭 식별 불가 시 다른 프레임과 폐기 후 새 문서 격
     await parent.evaluate(() => document.body.append(document.querySelector('iframe').cloneNode()));
     const next = await attached;
     await ready(next);
-    assert.ok(await next.evaluate(() => !window.calls.length && !document.querySelector('.db-tab, #grid tbody td, #tables [data-source]') &&
+    await next.waitForSelector('#tables [data-source]:not([data-key])');
+    assert.ok(await next.evaluate(() => !window.calls.length && !document.querySelector('.db-tab, #grid tbody td, #tables [data-key]') &&
+      document.querySelectorAll('#tables [data-source]').length === 1 &&
       !document.getElementById('sql') && !document.getElementById('confirm').open &&
       document.getElementById('run').disabled));
     return next;
@@ -2268,7 +3136,7 @@ test('외부 탭 식별 불가 시 다른 프레임과 폐기 후 새 문서 격
   assert.ok(first.isDetached());
   await addEmptyFrame();
   assert.ok(await other.evaluate(() => !window.calls.length && !document.querySelector('.db-tab')));
-  assert.ok(!store.writes && !store.entries.size);
+  assertSavedFixture(store);
 });
 
 for (const [width, version, variant] of [
@@ -2342,7 +3210,7 @@ for (const edited of [false, true]) {
       for (const id of ['removeProfile','confirmDelete','confirmDelete']) document.getElementById(id).click();
     });
     await ready(page);
-    assert.deepEqual(store.events.slice(before), ['removeCredential', ...(connected ? ['disconnect'] : []), 'delete']);
+    assert.deepEqual(store.events.slice(before), ['removeCredential', ...(connected ? ['forgetTemporary'] : []), 'delete']);
     assert.ok(!store.entries.size && !store.vault.size && !await tabs(page).count());
   });
 }
@@ -2458,7 +3326,7 @@ test('패널 테마 시스템 추종 수동 고정과 작업 유지', async t =>
   await host('dark');
   assert.ok(await page.evaluate(() => document.getElementById('sources').open &&
     document.getElementById('sourceName').value === 'edited' && document.documentElement.dataset.dbTheme === 'dark'));
-  assert.ok(store.safe && !store.writes && !store.entries.size);
+  assertSavedFixture(store);
 });
 
 test('패널 테마 재생성 복원과 저장 실패', async t => {

@@ -35,15 +35,15 @@ test('패널 연결 테스트는 메모리 연결 결과에서 성공 여부만 
   } finally { deactivate(); }
 });
 
-test('테스트 성공·실패·패널 취소·요청 취소는 세션과 기존 승인을 보존한다', async () => {
+test('연결 테스트는 세션을 보존하고 패널 취소 시에만 기존 승인을 폐기한다', async () => {
   const db = new MockService();
   const first = db.connect('p', '', undefined, remote, false);
   db.jobs[0].resolve([]);
   const info = await first;
-  const ticket = db.prepareWrite('p', info.id, 'DELETE FROM fixture');
   const session = db['sessions'].get('p')!;
-  const before = structuredClone(session);
   for (const outcome of ['success', 'denied', 'failure', 'cancel', 'abort']) {
+    const ticket = db.prepareWrite('p', info.id, 'DELETE FROM fixture');
+    const before = structuredClone(session);
     db.listDenied = outcome === 'denied';
     const controller = new AbortController();
     const probe = db.testConnection('p', '', controller.signal, remote, true);
@@ -58,8 +58,9 @@ test('테스트 성공·실패·패널 취소·요청 취소는 세션과 기존
       const error = await probe.catch(error => error);
       assert.ok(error instanceof ConnectionJobError && error.code === 'AUTH_DENIED' && error.message === '연결 테스트에 실패했습니다.');
     } else await assert.rejects(probe, /취소/);
+    if (outcome === 'cancel') before.ticket = undefined;
     assert.ok(isDeepStrictEqual(db['sessions'].get('p'), before));
-    assert.ok(session.ticket === ticket);
+    assert.ok(session.ticket === (outcome === 'cancel' ? undefined : ticket));
   }
 });
 

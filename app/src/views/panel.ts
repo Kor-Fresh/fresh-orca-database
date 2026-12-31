@@ -1,16 +1,17 @@
 import '../protocol.ts';
-import type { ConnectionInfo, ConnectionInput, QueryResult, Table, RemoteConnection, WriteTicket } from '../protocol.ts';
+import type { ConnectionInfo, ConnectionInput, PersistCredentialInput, QueryResult, Table, RemoteConnection, WriteTicket } from '../protocol.ts';
 import { theme } from '../components/theme.ts';
 import { icon } from '../components/icons.ts';
 import { renderGrid, gridCsv } from './grid.ts';
 import { mountEditor, tableSql } from './editor.ts';
-import { SessionGate } from './session.ts';
-import { caHash, change, list, matchingRef, prefix, restore, same, sameSettings, sourceOf, validRef, type Profile, type Source } from './sources.ts';
+import { SessionGate, TemporaryLogins } from './session.ts';
+import { caHash, change, cleanPrevious, list, matchingRef, prefix, restore, same, sameSettings, sourceConflict, sourceOf, trackPrevious, validRef, type Profile, type Source } from './sources.ts';
 
 type Page = { id: string; source: Profile; name: string; sql: string; table?: Table; where: string; order: string; sets: QueryResult[]; index: number; filter: string; history: string[]; ddl: string };
 let sequence = 0;
 const sources: Profile[] = [], pages: Page[] = [];
 const gate = new SessionGate();
+const logins = new TemporaryLogins();
 let active: Page | undefined, selected: Profile | undefined, live: Profile | undefined, connection: ConnectionInfo | undefined;
 let pending: { page: Page; connection: ConnectionInfo; ticket: WriteTicket } | undefined;
 const timeout = { timeoutMs: 15000 };
@@ -56,7 +57,7 @@ ${tool('loadSql','upload','SQL 열기')}<input id="sqlFile" type="file" hidden a
 <label>CA 인증서 PEM (선택)<textarea id="ca" placeholder="TLS와 서버 인증서 검증을 모두 켜면 사용할 수 있습니다."></textarea></label></div>
 <p id="tlsWarning" aria-live="polite" hidden></p>
 <p id="notice" role="status"></p></div>
-<footer class="db-modal-footer"><button type="button" id="testConnection">연결 테스트</button><button type="button" id="stopTest" hidden>중지</button><button type="button" id="saveSource" title="설정과 입력한 비밀번호를 별도로 저장합니다. CA는 제외됩니다.">${icon('save')}저장</button><button id="open" type="submit" class="primary">확인 및 연결</button><button type="button" id="closeSources">취소</button><button type="button" id="apply" title="현재 패널에만 적용">적용</button></footer></form></dialog>
+<footer class="db-modal-footer"><button type="button" id="testConnection">연결 테스트</button><button type="button" id="stopTest" hidden>중지</button><button type="button" id="saveSource" title="설정과 입력한 비밀번호를 별도로 저장합니다. CA는 제외됩니다.">${icon('save')}저장</button><span id="connectSaveHint"></span><button id="open" type="submit" class="primary" aria-describedby="connectSaveHint">확인 및 연결</button><button type="button" id="closeSources">취소</button><button type="button" id="apply" title="현재 패널에만 적용">적용</button></footer></form></dialog>
 <dialog id="settingsDialog" aria-labelledby="settingsTitle">
 <h2 id="settingsTitle">데이터베이스 설정 ${tool('closeSettings','close','설정 닫기')}</h2>
 <div class="db-toolbar" role="tablist" aria-label="설정 항목"><button id="themeTab" role="tab" aria-controls="themePanel">테마</button><button id="updatesTab" role="tab" aria-controls="updatesPanel">업데이트</button></div>
@@ -186,13 +187,31 @@ async function job(action: (current: () => boolean) => Promise<void>) {
 }
 function invalidate() {
   connection = live = undefined;
+  logins.activate();
   get('write').checked = false;
   pending = undefined;
   if (confirmBox.open) confirmBox.close();
   tree(); buttons();
 }
+let switching: { source: Profile; cleanup?: Promise<void> } | undefined;
+function forgetSource(source: Profile) {
+  const candidate = switching?.source === source ? switching : undefined;
+  const activeSource = source === live;
+  if (activeSource) invalidate();
+  if (candidate) candidate.cleanup ??= logins.forget(source,true);
+  else void logins.forget(source,activeSource);
+}
+
+async function verifyOriginal(original: ConnectionInfo) {
+  if (original !== connection) return;
+  try {
+    const valid = await orca.plugin.request('database.isCurrent',{connectionId:original.id},timeout);
+    if (valid === true && live && sources.includes(live)) return;
+  } catch { /* 확인할 수 없는 세션에서는 실행하지 않는다. */ }
+  if (original === connection) invalidate();
+}
 async function stop(disconnect = false) {
-  if (disconnect) invalidate();
+  if (disconnect) { logins.clear(); invalidate(); }
   pending = undefined;
   if (confirmBox.open) confirmBox.close();
   try {
@@ -336,7 +355,7 @@ function tree() {
   for (const src of sources) {
     const online = src === live && connection;
     const sourceRow = row(0,src.name,'database',() => {
-      if (!online) { void connectSource(src); return; }
+      if (!online) { connectSource(src); return; }
       selected = src; toggle(src.id); buttons();
     },src.id,!!online);
     sourceRow.dataset.source = src.id;
@@ -474,7 +493,7 @@ function updateSecurity() {
 }
 get('tls').onchange = get('verifyCertificate').onchange = () => {
   updateSecurity();
-  if (live) void stop(true);
+  if (draft) forgetSource(draft);
   get('notice').textContent = '변경한 TLS 설정은 다시 연결해야 적용됩니다.';
 };
 function updateUrl() {
@@ -485,13 +504,14 @@ function updateUrl() {
 }
 function mode() {
   const local = get('engine').value === 'sqlite';
+  get('connectSaveHint').textContent = local ? '연결 성공 시 설정을 저장합니다.' :
+    '연결 성공 시 설정과 입력한 비밀번호를 저장합니다. 비밀번호는 보안 저장소에 보관합니다.';
   get('local').hidden = !local; get('remote').hidden = get('ssl').hidden = local;
   get('port').disabled = local;
   security(false); updateSecurity(); updateUrl();
 }
 function edit(item?: Profile, copy = false) {
   if (locked()) return;
-  if (live && (item !== live || copy)) void stop(true);
   draft = copy ? undefined : item;
   if (draft) selected = draft;
   revision++; listDatabases();
@@ -541,17 +561,17 @@ get('confirmDelete').onclick = () => {
 get('saveSource').onclick = () => void storeProfile();
 get('forgetPassword').onclick = () => void storeProfile(undefined,true);
 get('reconnect').onclick = () => {
-  if (active && !valid()) void connectSource(active.source);
+  if (active && !valid()) connectSource(active.source);
 };
 get('engine').onchange = () => { get('port').value = get('engine').value === 'postgres' ? '5432' : '3306'; mode(); passwordState(); };
 get('readOnly').onchange = () => {
-  if (live) void stop(true);
+  if (draft) forgetSource(draft);
   get('notice').textContent = '변경한 권한은 확인 및 연결을 눌러 다시 연결해야 적용됩니다.';
 };
 get('connect').oninput = e => {
   revision++;
   if (gate.busy) status('설정이 변경되어 이전 테스트 결과를 사용하지 않습니다.');
-  if (live) void stop(true);
+  if (draft) forgetSource(draft);
   get('notice').textContent = '';
   const id = (e.target as HTMLElement).id;
   // 입력한 교체 비밀번호도 다른 서버나 저장된 소스의 변경된 대상으로 넘기지 않는다.
@@ -601,6 +621,7 @@ function readProfile(): Profile {
     if (!Number.isInteger(remote.port) || remote.port < 1 || remote.port > 65535) throw Error('포트는 1~65535 사이의 정수여야 합니다.');
     if (!remote.user.trim() || remote.user.length > 128 || remote.user.includes('\0')) throw Error('사용자 이름을 1~128자로 입력하세요.');
     if (database.length > 128 || database.includes('\0')) throw Error('데이터베이스 이름을 확인하세요. 최대 128자입니다.');
+    if (/^[●•]+$/.test(get('password').value)) throw Error('비밀번호 표시 기호 대신 실제 비밀번호를 입력하거나 빈칸으로 두세요.');
     if (get('password').value.length > 4096 || get('password').value.includes('\0')) throw Error('비밀번호를 확인하세요. 최대 4096자입니다.');
     if (ca.length > 64000 || ca.includes('\0')) throw Error('CA 인증서를 확인하세요. 최대 64000자입니다.');
   }
@@ -614,6 +635,7 @@ function apply(profile: Profile) {
     // 설정이 바뀐 대상에 이전 탭을 자동으로 재지정하지 않는다.
     const index = sources.indexOf(draft);
     if (index < 0) throw Error('삭제된 설정입니다. 새 데이터 소스를 추가하세요.');
+    forgetSource(draft);
     sources.splice(index,1,profile);
   } else if (!draft) sources.push(profile);
   selected = draft = profile;
@@ -623,6 +645,7 @@ function apply(profile: Profile) {
 let saved = new Map<string, Source>();
 const unverified = new Set<string>();
 let loadVersion = 0;
+let storageRevision = 0;
 let refreshPending = false;
 function mergeProfiles(rows: Source[], written?: Profile) {
   // 실패한 쓰기 직후 늦게 도착한 알림에서 읽기 불능을 삭제로 오인하지 않는다.
@@ -643,10 +666,10 @@ function mergeProfiles(rows: Source[], written?: Profile) {
   // 아직 저장하지 않은 패널 전용 설정은 다른 패널의 저장 이벤트와 분리한다.
   const temporary = sources.filter(p => !saved.has(p.id) && !ids.has(p.id));
   sources.splice(0,sources.length,...next,...temporary);
+  for (const item of previous.values()) if (!sources.includes(item)) forgetSource(item);
   saved = new Map(rows.map(row => [row.id,row]));
   if (written && sources.includes(written)) draft = selected = written;
   if (selected && !sources.includes(selected)) selected = undefined;
-  if (live && !sources.includes(live)) void stop(true);
   if (modal.open && draft && !sources.includes(draft)) {
     revision++;
     passwordState();
@@ -681,9 +704,9 @@ async function passwordState() {
   const row = draft && sources.includes(draft) && saved.get(draft.id);
   const linked = row && row.driver !== 'sqlite' && row.credentialRef;
   get('forgetPassword').hidden = !linked;
-  hint.textContent = '비밀번호를 보관하려면 입력 후 저장을 누르세요. 적용 및 연결만으로는 저장되지 않습니다.';
+  hint.textContent = '저장 또는 확인 및 연결 성공 시 입력한 비밀번호를 보안 저장소에 보관합니다. 적용과 연결 테스트로는 저장되지 않습니다.';
   if (!linked) return;
-  if (field.value) { hint.textContent = '입력한 비밀번호는 저장을 눌러야 기존 비밀번호를 교체합니다.'; return; }
+  if (field.value) { hint.textContent = '저장 또는 확인 및 연결 성공 시 기존 비밀번호를 교체합니다. 비워 두면 기존 비밀번호를 유지합니다.'; return; }
   const rejected = rejectedRefs.get(linked);
   if (rejected) { hint.textContent = connectionAdvice(rejected); return; }
   if (unverified.has(row.id)) { hint.textContent = '저장 상태를 확인하지 못했습니다. 설정을 다시 확인하세요.'; return; }
@@ -704,40 +727,84 @@ async function revokeRef(sourceId: string, credentialRef: string) {
     return result?.ok === true || (result?.ok === false && result.code === 'CREDENTIAL_NOT_FOUND');
   } catch { return false; }
 }
-async function storeProfile(remove?: Profile, forget = false) {
-  if (locked()) return;
+type ConnectedSave = { profile: Profile; info: ConnectionInfo; proof?: PersistCredentialInput };
+async function storeProfile(remove?: Profile, forget = false, connected?: ConnectedSave) {
+  if (!connected && locked()) return;
   let profile: Profile;
-  try { profile = remove ?? (forget && draft ? draft : readProfile()); }
+  try { profile = connected?.profile ?? remove ?? (forget && draft ? draft : readProfile()); }
   catch (error) { status(error instanceof Error ? error.message : '입력한 설정을 확인하세요.',true); return; }
   if (remove && !sources.includes(remove)) { status('목록에서 삭제할 설정을 다시 선택하세요.',true); return; }
   const before = saved.get(profile.id);
   const oldRef = before && before.driver !== 'sqlite' ? before.credentialRef : undefined;
   if (forget && (!oldRef || !sources.includes(profile))) return;
+  const proof = connected?.proof;
+  const submitted = revision;
+  let discarded = false;
+  const current = () => {
+    if (submitted !== revision) return false;
+    if (!connected) return modal.open;
+    if (connection !== connected.info || profile !== live || !sources.includes(profile)) return false;
+    const ticket = logins.prepare(profile,true);
+    return !proof || discarded || (ticket?.documentId === proof.documentId && ticket.sourceId === proof.sourceId &&
+      ticket.generation === proof.generation && ticket.handle === proof.handle);
+  };
+  const report = (message: string, error = true) => status((connected ? '연결 성공 · ' : '') + message,error);
+  if ((connected && (!orca.storage || profileReadFailed)) || unverified.has(profile.id)) {
+    report('저장 실패 · 저장소 상태를 확인한 후 다시 저장하세요.');
+    return;
+  }
+  if (connected && before && !proof && sameSettings(before,sourceOf(profile))) return;
+  if (oldRef && !profile.remote && !remove && !forget) {
+    report('저장 실패 · 기존 비밀번호를 먼저 명시적으로 삭제하세요.');
+    return;
+  }
   const fields = Array.from(modal.querySelectorAll<HTMLInputElement>('input:enabled,select:enabled,textarea:enabled'));
   fields.forEach(field => field.disabled = true);
   storing = true; loadVersion++; buttons();
   const action = remove || forget ? '삭제' : '저장';
-  let removed = false;
+  let removed = false, cleanupPending = false;
   let newRef: string | undefined, revoked = false, revokeFailed = false;
-  try {
+  const commit = async (lock?: Lock | null) => {
+    if (!current()) return;
+    const exclusive = lock?.mode === 'exclusive' && lock.name === prefix + profile.id;
+    if (!exclusive && (remove || forget)) {
+      report('삭제 실패 · 저장 잠금을 확인할 수 없어 기존 설정과 비밀번호를 유지합니다.');
+      return;
+    }
     if (!remove || before) {
+      let staged;
       const row = remove ? undefined : sourceOf(forget && before ? restore(before) : profile);
       if (!forget && row && row.driver !== 'sqlite' && profile.remote) {
-        const password = get('password').value;
+        const password = connected ? '' : get('password').value;
         const hash = await caHash(profile);
-        if (password) {
-          const response = await orca.plugin.request('database.saveCredential',{
+        if (!current()) return;
+        if (proof || password) {
+          if (await sourceConflict(profile.id,before) || !current()) {
+            report('저장 실패 · 설정이 변경됐습니다. 목록에서 다시 선택하세요.');
+            return;
+          }
+          // 신규 발급 전 구참조를 기록해 두면 교체 도중 중단돼도 명시적 후속 작업으로 복구할 수 있다.
+          if (before && oldRef) {
+            try { staged = await trackPrevious(before); }
+            catch { report('저장 실패 · 이전 비밀번호의 정리 기록을 확인하지 못해 기존 설정을 유지합니다.'); return; }
+            if (await sourceConflict(profile.id,before) || !current()) {
+              report('저장 실패 · 설정이 변경됐습니다. 목록에서 다시 선택하세요.');
+              return;
+            }
+          }
+          const response = proof ? await orca.plugin.request('database.persistCredential',proof,timeout) :
+            await orca.plugin.request('database.saveCredential',{
             sourceId:profile.id,remote:{...profile.remote,password},readOnly:profile.readOnly
           },timeout);
           if (response?.ok !== true || !validRef(response.credentialRef) || response.credentialRef === oldRef) {
-            status('저장 실패 · ' + connectionAdvice(response?.ok === false ? response.code : 'CREDENTIAL_STORAGE'),true);
+            report('저장 실패 · ' + connectionAdvice(response?.ok === false ? response.code : 'CREDENTIAL_STORAGE'));
             return;
           }
           newRef = row.credentialRef = response.credentialRef;
         } else if (oldRef) {
           const rejected = rejectedRefs.get(oldRef);
           if (rejected || !await matchingRef(profile,before)) {
-            status('저장 실패 · ' + (rejected ? connectionAdvice(rejected) : before && needsCa(before,profile) ? caAdvice :
+            report('저장 실패 · ' + (rejected ? connectionAdvice(rejected) : before && needsCa(before,profile) ? caAdvice :
               '대상이 변경되었습니다. 새 비밀번호를 입력하거나 저장 비밀번호를 먼저 삭제하세요.'),true);
             return;
           }
@@ -745,37 +812,59 @@ async function storeProfile(remove?: Profile, forget = false) {
         }
         if (hash && row.credentialRef) row.credentialCaHash = hash;
       }
-      // 삭제는 충돌 검사 직후 비밀부터 폐기하고, 교체는 새 설정의 재조회가 끝난 뒤 폐기한다.
+      const expected = new Map(saved);
+      if (row) expected.set(profile.id,row);
+      else expected.delete(profile.id);
       const result = await change(profile.id,before,row,oldRef && (forget || remove) ? async () => {
         revoked = await revokeRef(profile.id,oldRef);
         if (!revoked) { revokeFailed = true; throw Error(); }
-        if (live?.id === profile.id) await stop(true);
-      } : undefined);
+        forgetSource(profile);
+      } : undefined,current);
       if (!result.ok) {
-        if (before && result.code === 'STORAGE_ERROR') unverified.add(profile.id);
+        if (result.uncertain) {
+          newRef = undefined;
+          unverified.add(profile.id);
+          report('저장 결과를 확인할 수 없습니다. 다시 확인하기 전까지 비밀번호를 삭제하지 않습니다.');
+          return;
+        }
+        if (before && result.code === 'STORAGE_ERROR' && revoked) unverified.add(profile.id);
         if (revoked && oldRef) rejectedRefs.set(oldRef,'CREDENTIAL_NOT_FOUND');
         passwordState();
         const reason = result.code === 'INVALID_SOURCE' ? '설정과 파일 경로를 확인하세요.' :
           result.code === 'STORAGE_ERROR' ? '로컬 저장소 접근 권한을 확인하세요.' :
           '다른 패널에서 설정이 변경됐습니다. 목록에서 다시 선택하세요.';
-        status(action + ' 실패 · ' + (revokeFailed ? '보안 저장소에서 비밀번호를 삭제하지 못했습니다.' :
+        report(action + ' 실패 · ' + (revokeFailed ? '보안 저장소에서 비밀번호를 삭제하지 못했습니다.' :
           revoked ? '비밀번호는 삭제했지만 설정을 갱신하지 못했습니다. ' + reason : reason),true);
         return;
       }
+      const issued = newRef;
       newRef = undefined;
+      if (!current()) return;
+      if (remove || forget || (issued && !connected)) forgetSource(profile);
       profileReadFailed = false;
       unverified.delete(profile.id);
       if (remove && draft === remove) draft = undefined;
       mergeProfiles(result.sources,remove ? undefined : profile);
       get('password').value = '';
       passwordState();
-      if (oldRef && !revoked && (row?.driver === 'sqlite' || row?.credentialRef !== oldRef) && !await revokeRef(profile.id,oldRef)) {
-        status('설정을 저장했지만 이전 비밀번호를 삭제하지 못했습니다. 보안 저장소 권한을 확인하세요.',true);
-        return;
+      if (proof && issued) {
+        // 활성 연결은 유지하고, 확인된 저장 참조로 전환한 뒤 한시 핸들만 폐기한다.
+        const result = await orca.plugin.request('database.discardTemporaryHandle',{...proof,credentialRef:issued},timeout).catch(() => null);
+        const valid = current();
+        logins.discard(profile);
+        if (result?.ok !== true || !valid) {
+          report('설정을 저장했지만 한시 인증 정리를 확인하지 못했습니다.');
+          return;
+        }
+        discarded = true;
+      }
+      if (before && (issued || remove || forget)) {
+        const checked = storageRevision;
+        cleanupPending = !exclusive || !await cleanPrevious(profile.id,expected,() => checked === storageRevision && current(),staged);
       }
     } else {
       sources.splice(sources.indexOf(remove),1);
-      if (remove === live) void stop(true);
+      forgetSource(remove);
     }
     if (remove) {
       removed = true;
@@ -787,19 +876,31 @@ async function storeProfile(remove?: Profile, forget = false) {
     } else if (!sources.includes(profile)) {
       status('저장 결과를 확인할 수 없습니다. 목록에서 설정을 확인하세요.',true); return;
     }
-  } catch { status(action + ' 실패 · 보안 저장소와 로컬 저장소 권한을 확인하세요.',true); return; }
+    return true;
+  };
+  try {
+    const done = navigator.locks ? await navigator.locks.request(prefix + profile.id,commit) : await commit();
+    if (!done) return;
+  } catch { report(action + ' 실패 · 보안 저장소와 로컬 저장소 권한을 확인하세요.'); return; }
   finally {
-    if (newRef && !await revokeRef(profile.id,newRef)) status('저장 실패 · 새 비밀번호 정리 실패. 보안 저장소 권한을 확인하세요.',true);
+    if (newRef && !await revokeRef(profile.id,newRef)) report('저장 실패 · 새 비밀번호 정리 실패. 보안 저장소 권한을 확인하세요.');
     fields.forEach(field => field.disabled = false);
     storing = false; buttons();
     if (refreshPending) { refreshPending = false; void loadProfiles(); }
     if (modal.open) get('notice').scrollIntoView({block:'nearest'});
   }
   if (removed && modal.open) edit();
-  status(removed ? '데이터 소스를 삭제했습니다.' : forget ? '저장 비밀번호를 삭제했습니다.' : '이 기기에 설정을 저장했습니다. CA 인증서는 저장하지 않습니다.');
+  if (cleanupPending) {
+    report(action + ' 완료 · 이전 비밀번호 정리를 확인하지 못했습니다. 정리 기록은 유지합니다.');
+    return;
+  }
+  report(removed ? '데이터 소스를 삭제했습니다.' : forget ? '저장 비밀번호를 삭제했습니다.' :
+    proof ? '설정과 비밀번호를 저장했습니다.' : '이 기기에 설정을 저장했습니다. CA 인증서는 저장하지 않습니다.',false);
 }
 function activate(profile: Profile, info: ConnectionInfo) {
   live = selected = profile; connection = info;
+  collapsed.delete(profile.id);
+  if (active?.source !== profile) active = pages.filter(page => page.source === profile).at(-1);
   tree();
   if (active?.source === profile) display();
   else openPage('콘솔','SELECT 1;');
@@ -848,12 +949,10 @@ function validConnection(info: ConnectionInfo): boolean {
     typeof info.demo === 'boolean' && Array.isArray(info.tables) && Array.from(info.tables).every(validTable);
 }
 // 탐색기는 폼의 임시 입력을 읽지 않고 선택한 소스의 연결만 전환한다.
-async function connectSource(source: Profile) {
+function connectSource(source: Profile) {
   if (locked() || modal.open || !sources.includes(source)) return;
   selected = source;
-  const version = loadVersion, requested = revision;
-  if (live) await stop(true);
-  if (locked() || requested !== revision || selected !== source || !sources.includes(source) || version !== loadVersion) return;
+  get('write').checked = false;
   tree();
   submit('connect',source);
 }
@@ -861,7 +960,6 @@ function submit(action: 'test' | 'apply' | 'connect', direct?: Profile) {
   void job(async current => {
     const profile = direct ?? readProfile();
     if (action === 'apply') {
-      if (live && profile !== live) await stop(true);
       apply(profile); passwordState(); status('현재 패널에만 적용했습니다. 저장된 설정과 비밀번호는 변경되지 않습니다. 권한 변경은 다시 연결해야 반영됩니다.'); return;
     }
     // Orca의 JsonValue에는 undefined가 허용되지 않으므로 선택 필드는 값이 있을 때만 보낸다.
@@ -869,8 +967,8 @@ function submit(action: 'test' | 'apply' | 'connect', direct?: Profile) {
       ...(profile.remote ? {remote:{...profile.remote,password:direct ? '' : get('password').value}} : {}) };
     const submitted = revision;
     const version = loadVersion;
-    const fresh = () => current() && submitted === revision && (direct
-      ? version === loadVersion && selected === direct && sources.includes(direct) && !modal.open : modal.open);
+    const fresh = () => current() && submitted === revision && version === loadVersion && (direct
+      ? selected === direct && sources.includes(direct) && !modal.open : modal.open);
     const fail = (reason: string) => status((action === 'test' ? '연결 테스트 실패 · ' : '실제 연결 실패 · ') + reason +
       (direct ? ' 데이터 소스 관리에서 설정을 확인하세요.' : ''), true);
     const failedResponse = (code: unknown, stage?: unknown) => {
@@ -881,13 +979,13 @@ function submit(action: 'test' | 'apply' | 'connect', direct?: Profile) {
       fail(connectionAdvice(code,stage));
     };
     const fields = direct || action === 'test' ? [] : Array.from(modal.querySelectorAll<HTMLInputElement>('input:enabled,select:enabled,textarea:enabled'));
+    let original: ConnectionInfo | undefined;
     fields.forEach(f => f.disabled = true);
     try {
       const row = saved.get(profile.id);
       if (direct) {
         if (row && profileReadFailed) return fail('저장한 설정을 확인할 수 없습니다.');
         if (unverified.has(profile.id) || (row && !sameSettings(row,sourceOf(profile)))) return fail('저장한 설정과 일치하지 않습니다.');
-        if (input.remote && (!row || row.driver === 'sqlite' || !row.credentialRef)) return fail('저장된 비밀번호가 없습니다.');
         if (!input.remote && !profile.path.trim()) return fail('SQLite 파일 경로가 필요합니다.');
       }
       if (input.remote && !input.remote.password && row && row.driver !== 'sqlite' && row.credentialRef) {
@@ -926,28 +1024,71 @@ function submit(action: 'test' | 'apply' | 'connect', direct?: Profile) {
           status(success + (response.databases.length ? ' 목록에서 선택하거나 직접 입력하세요.' : ' 조회된 데이터베이스가 없습니다. 직접 입력할 수 있습니다.'));
         }
       } else {
-        invalidate(); status('연결 중…');
+        await logins.ready(profile);
+        if (!fresh()) return;
+        if (input.remote && !input.credentialRef && (direct || input.remote.password)) {
+          const temporary = logins.prepare(profile,!!direct);
+          if (!temporary) {
+            status(profile.name + ' · 데이터 소스 관리에서 비밀번호를 다시 입력하고 확인 및 연결을 누르세요. 무암호 계정만 빈칸으로 연결하세요.',true);
+            return;
+          }
+          input.temporary = temporary;
+        } else input.source = logins.scope(profile);
+        get('write').checked = false;
+        status('연결 중…');
+        original = connection;
+        switching = {source:profile};
         const info = await orca.plugin.request('database.connect',input,timeout);
         if (!fresh()) {
-          if (direct && current()) { await stop(true); fail('연결 중 설정이 변경되었습니다.'); }
+          forgetSource(profile);
+          if (current()) fail('연결 중 설정이 변경되었습니다.');
           return;
         }
-        if (info && typeof info === 'object' && 'ok' in info) {
-          return info.ok === false ? failedResponse(info.code, info.stage) : fail(connectionAdvice('INVALID_RESPONSE'));
+        if (info && typeof info === 'object' && 'ok' in info && info.ok === false) {
+          switching = undefined;
+          if (input.temporary?.handle && typeof info.code === 'string' && (info.code === 'AUTH_DENIED' || info.code.startsWith('CREDENTIAL_'))) {
+            logins.discard(profile);
+            return fail('한시 인증을 사용할 수 없습니다. 비밀번호를 다시 입력하고 확인 및 연결을 누르세요.');
+          }
+          return failedResponse(info.code, info.stage);
         }
-        if (!validConnection(info)) return fail(connectionAdvice('INVALID_RESPONSE'));
+        if (!info || typeof info !== 'object' || 'ok' in info) {
+          forgetSource(profile);
+          return fail(connectionAdvice('INVALID_RESPONSE'));
+        }
+        const {temporaryHandle,...connected} = info;
+        if (!validConnection(connected) || (input.temporary
+            ? !logins.freshHandle(temporaryHandle) || temporaryHandle === input.temporary.handle
+            : temporaryHandle !== undefined)) {
+          forgetSource(profile);
+          return fail(connectionAdvice('INVALID_RESPONSE'));
+        }
         if (input.credentialRef) rejectedRefs.delete(input.credentialRef);
-        if (direct) {
-          collapsed.delete(profile.id);
-          if (active?.source !== profile) active = pages.filter(page => page.source === profile).at(-1);
-        } else { apply(profile); modal.close(); }
-        activate(profile,info);
+        if (!direct) { apply(profile); modal.close(); }
+        logins.activate(profile,temporaryHandle);
+        activate(profile,connected);
+        switching = undefined;
+        if (!direct) {
+          const login = input.temporary;
+          const proof = login && !login.handle && temporaryHandle && input.remote?.password
+            ? {connectionId:connected.id,documentId:login.documentId,sourceId:login.sourceId,generation:login.generation,handle:temporaryHandle}
+            : undefined;
+          get('password').value = '';
+          if (input.remote) input.remote.password = '';
+          await storeProfile(undefined,false,{profile,info:connected,proof});
+        }
       }
     } catch {
+      if (switching) forgetSource(profile);
       if (!fresh()) return;
       fail(profile.remote ? '요청 처리 실패. 플러그인 실행 상태를 확인한 후 다시 시도하세요.' :
         'SQLite 파일의 절대 경로와 파일 형식, 접근 권한을 확인하세요.');
     } finally {
+      if (switching) {
+        try { await switching.cleanup; } catch { invalidate(); }
+        switching = undefined;
+      }
+      if (original && original === connection) await verifyOriginal(original);
       fields.forEach(f => f.disabled = false);
       if (!direct && action === 'connect') { get('password').value = ''; passwordState(); }
     }
@@ -1009,10 +1150,18 @@ if (typeof IntersectionObserver !== 'undefined') {
   }).observe(document.documentElement);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearTransientInput(); });
-window.addEventListener('pagehide',clearTransientInput);
+window.addEventListener('pagehide',() => {
+  revision++;
+  clearTransientInput();
+  if (switching) forgetSource(switching.source);
+  if (live) forgetSource(live);
+  logins.clear(true);
+});
 display();
 if (orca.storage) {
-  orca.storage.onDidChange?.(({key}) => { if (key.startsWith(prefix)) void loadProfiles(); });
+  orca.storage.onDidChange?.(({key}) => {
+    if (key.startsWith(prefix)) { storageRevision++; void loadProfiles(); }
+  });
   void loadProfiles();
 }
 

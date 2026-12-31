@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { OrcaWorkerApi } from 'orca/worker';
 import type { CredentialErrorCode, CredentialFailure, CredentialReference, RemoteConnection, SaveCredentialInput } from '../protocol.ts';
 import { remoteConfig } from './remote-config.ts';
+import { credentialBindingText, type RemoveUnusedCredentialInput } from '../protocol.ts';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validId = (value: unknown): value is string => typeof value === 'string' && uuid.test(value);
@@ -9,6 +10,10 @@ const key = (ref: string) => 'database.credential.v1.' + ref;
 const invalid = { ok: false, code: 'CREDENTIAL_INVALID' } as const;
 const unavailable = { ok: false, code: 'CREDENTIAL_STORAGE' } as const;
 const missing = { ok: false, code: 'CREDENTIAL_NOT_FOUND' } as const;
+
+export function canSavePassword(password: string) {
+  return password.length > 0 && !/^[●•]+$/.test(password);
+}
 
 export class CredentialError extends Error {
   readonly code: CredentialErrorCode;
@@ -20,11 +25,8 @@ export class CredentialError extends Error {
 
 // 원격 설정을 그대로 저장하지 않고 정규화된 접속 대상과 보안 옵션을 함께 묶는다.
 function binding(ref: CredentialReference, remote: RemoteConnection, readOnly: boolean) {
-  const { engine, host, port, user, database, tls, verifyCertificate, ca } = remote;
-  return createHash('sha256').update(JSON.stringify([
-    ref.sourceId, ref.credentialRef, engine, host, port, user, database, tls, verifyCertificate,
-    ca ? createHash('sha256').update(ca, 'utf8').digest('hex') : null, readOnly
-  ])).digest('hex');
+  const caHash = remote.ca ? createHash('sha256').update(remote.ca, 'utf8').digest('hex') : undefined;
+  return createHash('sha256').update(credentialBindingText(ref,remote,readOnly,caHash), 'utf8').digest('hex');
 }
 
 export class Credentials {
@@ -38,7 +40,7 @@ export class Credentials {
     if (!validId(input?.sourceId) || typeof input.readOnly !== 'boolean') return invalid;
     let remote: RemoteConnection;
     try { remote = remoteConfig(input.remote); } catch { return invalid; }
-    if (!remote.password) return invalid;
+    if (!canSavePassword(remote.password)) return invalid;
     const sourceId = input.sourceId;
     const credentialRef = randomUUID();
     const value = JSON.stringify({ sourceId, binding: binding({ sourceId, credentialRef }, remote, input.readOnly), password: remote.password });
@@ -50,13 +52,22 @@ export class Credentials {
     return unavailable;
   }
 
-  async remove(ref: CredentialReference): Promise<{ ok: true } | CredentialFailure> {
+  async removeUnused(input: RemoveUnusedCredentialInput, allowed: () => boolean) {
+    if (typeof input?.binding !== 'string' || !/^[0-9a-f]{64}$/.test(input.binding) ||
+        Object.keys(input).some(k => !['sourceId','credentialRef','binding'].includes(k))) return invalid;
+    return this.remove(input,{ binding:input.binding, allowed });
+  }
+
+  async remove(ref: CredentialReference, condition?: { binding: string; allowed: () => boolean }): Promise<{ ok: true } | CredentialFailure> {
     if (!validId(ref?.sourceId) || !validId(ref.credentialRef)) return invalid;
     const id = key(ref.credentialRef);
     try {
       const value = await this.secrets.get(id);
       if (value === null) return missing;
-      if (JSON.parse(value)?.sourceId !== ref.sourceId) return invalid;
+      const stored = JSON.parse(value);
+      if (stored?.sourceId !== ref.sourceId) return invalid;
+      if (condition && (stored.binding !== condition.binding || typeof stored.password !== 'string' ||
+          !stored.password || !condition.allowed())) return invalid;
       await this.secrets.delete(id);
       if (await this.secrets.get(id) !== null) return unavailable;
       return { ok: true };
