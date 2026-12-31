@@ -7,8 +7,17 @@ import { createCatalog, validateCatalog } from './catalog.mjs';
 
 const api = 'https://api.github.com/repos/Kor-Fresh/fresh-orca-database/';
 const read = async path => {
-  const response = await fetch(api + path, { redirect: 'error', signal: AbortSignal.timeout(20000) });
-  assert.equal(response.status, 200);
+  // 읽기 작업이 제공한 전용 토큰만 사용하고 외부 리디렉션은 따르지 않는다.
+  const url = new URL(path, api);
+  assert(url.href === api + path && url.origin === 'https://api.github.com');
+  const token = process.env.CATALOG_READ_TOKEN;
+  if (process.env.GITHUB_ACTIONS === 'true') assert(token);
+  const headers = token ? { Authorization: 'Bearer ' + token } : {};
+  const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(20000) });
+  if (response.status !== 200) {
+    console.error('GitHub API 조회 실패', path.split('/')[0], response.status);
+    throw new Error();
+  }
   return response.json();
 };
 function jsonFile(file) {

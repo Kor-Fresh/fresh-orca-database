@@ -16,7 +16,7 @@ const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 type Target = {version:string; commit:string};
 type Services = {
   lock:()=>Promise<()=>void>;
-  installed:()=>Promise<Target>;
+  installed:(signal:AbortSignal)=>Promise<Target>;
   latest:(signal:AbortSignal)=>Promise<Target|null>;
   install:(commit:string)=>Promise<'approval'|'submitted'>;
 };
@@ -74,17 +74,34 @@ async function github(path:string,signal:AbortSignal) {
 }
 
 export function gitServices(run=cli,get=github,manifest=JSON.parse(readFileSync(join(root,'orca-plugin.json'),'utf8'))):Services {
+  async function tagCommit(tag:string,signal:AbortSignal) {
+    let {object} = await get('git/ref/tags/'+tag,signal);
+    if (object.type==='tag' && typeof object.sha==='string' && sha.test(object.sha)) {
+      ({object}=await get('git/tags/'+object.sha,signal));
+    }
+    requireValid(object.type==='commit' && typeof object.sha==='string' && sha.test(object.sha));
+    return object.sha as string;
+  }
   return {
     lock,
-    async installed() {
+    async installed(signal) {
       const matches = (await run(['list'])).plugins.filter((p:{pluginKey:string})=>p.pluginKey===key);
       const p = matches[0], s = p?.source;
       requireValid(manifest.id==='fresh-orca-database' && matches.length===1 && p.isDev===false && p.needsReconsent===false && p.status==='running' &&
         p.execution==='trusted-worker' && s?.kind==='git' && !('marketplace' in s) &&
         [url,url+'.git'].includes(s.url) && typeof s.resolvedCommit==='string' && sha.test(s.resolvedCommit) &&
         typeof s.contentHash==='string' && /^[a-f0-9]{64}$/.test(s.contentHash) &&
-        version.test(p.version) && p.version===manifest.version &&
-        (s.ref==='v'+p.version || s.ref===s.resolvedCommit));
+        typeof p.version==='string' && version.test(p.version) && p.version===manifest.version);
+      const tag = 'v'+p.version;
+      if ('ref' in s) {
+        requireValid(s.ref===tag || s.ref===s.resolvedCommit);
+      } else {
+        // 목록이 ref 자체를 생략한 경우에만 원본 URL과 공식 태그로 설치 커밋을 재확인한다.
+        requireValid([url,url+'.git'].includes(s.reference) && Array.isArray(p.capabilities) &&
+          isDeepStrictEqual(p.capabilities.map((c:{kind:string})=>c.kind).sort(),['secrets:own','storage:own']) &&
+          isDeepStrictEqual(manifest.capabilities,[{kind:'storage:own'},{kind:'secrets:own'}]) &&
+          manifest.execution===p.execution && await tagCommit(tag,signal)===s.resolvedCommit);
+      }
       const inspection = await run(['inspect',root]);
       requireValid(inspection.valid===true && inspection.contentHash===s.contentHash);
       return {version:p.version,commit:s.resolvedCommit};
@@ -98,14 +115,12 @@ export function gitServices(run=cli,get=github,manifest=JSON.parse(readFileSync(
       const parts = manifest.version.split('.').map(Number);
       const diff = next.split('.').map((n,i)=>Number(n)-parts[i]).find(n=>n!==0);
       if (!diff || diff<0) return null;
-      let {object} = await get('git/ref/tags/'+tag,signal);
-      if (object.type==='tag' && sha.test(object.sha)) ({object}=await get('git/tags/'+object.sha,signal));
-      requireValid(object.type==='commit' && typeof object.sha==='string' && sha.test(object.sha) &&
-        (!sha.test(release.target_commitish) || release.target_commitish===object.sha));
-      const data = await get('contents/orca-plugin.json?ref='+object.sha,signal);
+      const commit = await tagCommit(tag,signal);
+      requireValid(!sha.test(release.target_commitish) || release.target_commitish===commit);
+      const data = await get('contents/orca-plugin.json?ref='+commit,signal);
       const candidate = JSON.parse(Buffer.from(data.content,'base64').toString('utf8'));
       if (!isDeepStrictEqual({...manifest,version:next},candidate)) throw new ReviewRequired();
-      return {version:next,commit:object.sha};
+      return {version:next,commit};
     },
     async install(commit) {
       requireValid(sha.test(commit));
@@ -136,7 +151,7 @@ export function gitUpdater(storage:Pick<OrcaWorkerApi['storage'],'get'|'set'>,bu
       if (action==='auto' && !on) return state('off');
       if (!['auto','read','install','enable'].includes(action)) return state('blocked');
       try { unlock = await io.lock(); } catch { return state('busy'); }
-      const before = await io.installed();
+      const before = await io.installed(stop);
       const attempt = await storage.get(gitAttemptKey);
       if (attempt!==null) {
         if (!isDeepStrictEqual(attempt,before)) return state('unknown');
@@ -156,7 +171,7 @@ export function gitUpdater(storage:Pick<OrcaWorkerApi['storage'],'get'|'set'>,bu
       if (next.commit===before.commit) return state('blocked');
       if (stop.aborted || busy()) return state('busy');
       changing=true;
-      if (!isDeepStrictEqual(before,await io.installed()) || !isDeepStrictEqual(attempt,await storage.get(gitAttemptKey))) return state('blocked');
+      if (!isDeepStrictEqual(before,await io.installed(stop)) || !isDeepStrictEqual(attempt,await storage.get(gitAttemptKey))) return state('blocked');
       if (action!=='install' && !await enabled()) return state('off');
       if (stop.aborted || busy()) return state('busy');
       // 먼저 기록한 후에는 결과 유실 시에도 재제출하지 않는다. 새 워커의 실행본 대조만 완료로 인정한다.

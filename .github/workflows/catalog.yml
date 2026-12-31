@@ -22,6 +22,8 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
       - id: plan
+        env:
+          CATALOG_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           node app/scripts/sync-catalog.mjs > "$RUNNER_TEMP/verify.json"
@@ -29,34 +31,55 @@ jobs:
             echo "digest=$(sha256sum "$RUNNER_TEMP/verify.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
-  sync:
+  recheck:
     needs: verify
-    if: needs.verify.outputs.changed == 'true' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.repository == 'Kor-Fresh/fresh-orca-database'
-    permissions:
-      contents: write
+    if: needs.verify.outputs.changed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kor-Fresh/fresh-orca-database' && github.event.repository.default_branch == 'main'
     runs-on: ubuntu-24.04
     environment: database-catalog
+    outputs:
+      plan: ${{ steps.final.outputs.plan }}
+      checked: ${{ steps.final.outputs.checked }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: 승인 대기 중 바뀐 정식판과 기본 브랜치를 재검증
-        run: |
-          node app/scripts/sync-catalog.mjs > "$RUNNER_TEMP/plan.json"
-      - name: 동일 원본일 때만 카탈로그 파일 갱신
+      - id: final
+        name: 승인 후 정식판과 카탈로그 재검증
         env:
           EXPECTED_PLAN: ${{ needs.verify.outputs.digest }}
-          GH_TOKEN: ${{ github.token }}
+          CATALOG_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           plan="$RUNNER_TEMP/plan.json"
+          node app/scripts/sync-catalog.mjs > "$plan"
           test -s "$plan" || exit 0
           test "$(sha256sum "$plan" | cut -d' ' -f1)" = "$EXPECTED_PLAN"
+          echo "plan=$(base64 -w0 "$plan")" >> "$GITHUB_OUTPUT"
+          echo "checked=$(date +%s)" >> "$GITHUB_OUTPUT"
+  sync:
+    needs: [verify, recheck]
+    if: needs.recheck.outputs.plan != '' && github.ref == 'refs/heads/main' && github.repository == 'Kor-Fresh/fresh-orca-database' && github.event.repository.default_branch == 'main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    environment: database-catalog
+    steps:
+      # 게시 작업은 소스나 배포 코드를 실행하지 않고 검증된 데이터만 처리한다.
+      - name: 단일 파일과 부모 커밋 및 원격 참조 확인
+        env:
+          EXPECTED_PLAN: ${{ needs.verify.outputs.digest }}
+          PLAN: ${{ needs.recheck.outputs.plan }}
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/plan.json"
+          printf '%s' "$PLAN" | base64 -d > "$plan"
+          test "$(sha256sum "$plan" | cut -d' ' -f1)" = "$EXPECTED_PLAN"
+          test "$(jq -er .branch "$plan")" = catalog
           parent=$(jq -er .parent "$plan")
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # 카탈로그를 작업 트리에 풀지 않고 기존 트리의 단일 파일만 교체한다.
-          git -c credential.helper='!gh auth git-credential' fetch --no-tags origin refs/heads/catalog
+          git init -q -b feature/catalog-sync
+          git remote add origin https://github.com/Kor-Fresh/fresh-orca-database.git
+          git -c http.followRedirects=false fetch --no-tags origin refs/heads/catalog
           test "$(git rev-parse FETCH_HEAD)" = "$parent"
           test "$(git rev-parse "$parent:orca-catalog.json")" = "$(jq -er .sha "$plan")"
           export GIT_INDEX_FILE="$RUNNER_TEMP/catalog.index"
@@ -68,7 +91,21 @@ jobs:
           export GIT_AUTHOR_EMAIL=56620990+Kor-Fresh@users.noreply.github.com GIT_COMMITTER_EMAIL=56620990+Kor-Fresh@users.noreply.github.com
           commit=$(git commit-tree "$(git write-tree)" -p "$parent" -m "$(jq -er .message "$plan")")
           test "$(git rev-parse "$commit^")" = "$parent"
-          # 원격 기준과 배포 지문을 다시 대조하고 정확한 부모 위의 한 커밋만 전송한다.
-          node app/scripts/sync-catalog.mjs | cmp - "$plan"
-          test "$(gh api repos/Kor-Fresh/fresh-orca-database/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
-          git -c credential.helper='!gh auth git-credential' push --no-follow-tags --force-with-lease="refs/heads/catalog:$parent" origin "$commit:refs/heads/catalog"
+          git cat-file blob "$blob" | jq -e '.plugins[0].releases[0]' > "$RUNNER_TEMP/entry.json"
+          tag="v$(jq -er .version "$RUNNER_TEMP/entry.json")"
+          runtime=$(jq -er .commit "$RUNNER_TEMP/entry.json")
+          refs=$(git -c http.followRedirects=false ls-remote --refs origin refs/heads/{main,runtime,catalog} "refs/tags/$tag")
+          for ref in "heads/main:$GITHUB_SHA" "heads/catalog:$parent" "heads/runtime:$runtime" "tags/$tag:$runtime"; do
+            grep -Fxq "${ref##*:}"$'\t'"refs/${ref%:*}" <<< "$refs"
+          done
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "PARENT=$parent" >> "$GITHUB_ENV"
+      - name: 검증 직후 같은 부모에 한해 게시
+        env:
+          CHECKED: ${{ needs.recheck.outputs.checked }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          age=$(( $(date +%s) - CHECKED ))
+          (( age >= 0 && age <= 90 ))
+          git -c http.followRedirects=false -c credential.helper='!gh auth git-credential' push --no-follow-tags --force-with-lease="refs/heads/catalog:$PARENT" origin "$COMMIT:refs/heads/catalog"
